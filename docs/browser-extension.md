@@ -17,7 +17,8 @@ the project needs papers (see [Zotero projects](zotero-projects.md)).
 2. Turn on **Developer mode** (top right).
 3. Click **Load unpacked** and choose the `browser_extension` folder of this repository.
 4. Pin the extension: puzzle-piece icon, then the pin next to *Research Assistant*.
-5. Click its icon: the side panel opens. In ⚙ Settings enter your server password
+5. Click its icon: the side panel opens **in this tab only** (other tabs show no panel; it comes back when
+   you return to this tab, and each tab can have its own panel). In ⚙ Settings enter your server password
    (`SERVER_PASSWORD` in `.env`) and click **Save and connect**.
 
 After a `git pull` that changes the extension, click the ↻ button of the extension

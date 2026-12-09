@@ -2,8 +2,26 @@
 // (keyboard shortcut, right-click menu, or a request from the side panel).
 import { docIdFromUrl } from "./lib.js";
 
+// The panel belongs to the tab it was opened in: it is switched off for all tabs, and switched on
+// for one tab when you click the toolbar icon, press a shortcut or use the menu there. Other tabs
+// show no panel; coming back to that tab shows it again.
+const disableEverywhere = () => {
+  chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: false }).catch(() => {});
+  chrome.sidePanel.setOptions({ enabled: false }).catch(() => {});
+};
+chrome.runtime.onStartup.addListener(disableEverywhere);
+
+/** Open the panel in this tab only. Called straight from a user action (Chrome requires it). */
+function openPanel(tab) {
+  // no await before open(): open() must run in the same user gesture
+  chrome.sidePanel.setOptions({ tabId: tab.id, path: `sidepanel.html?tab=${tab.id}`, enabled: true });
+  return chrome.sidePanel.open({ tabId: tab.id }).catch(() => {});
+}
+
+chrome.action.onClicked.addListener((tab) => { if (tab && tab.id != null) openPanel(tab); });
+
 chrome.runtime.onInstalled.addListener(() => {
-  chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
+  disableEverywhere();
   chrome.contextMenus.create({
     id: "check-selection",
     title: "Check this claim in my references",
@@ -82,13 +100,13 @@ const ACTIONS = { "check-selection": "check", "find-citation": "find" };
 
 chrome.commands.onCommand.addListener(async (command, tab) => {
   if (!ACTIONS[command] || !tab) return;
-  chrome.sidePanel.open({ tabId: tab.id }).catch(() => {});   // needs the shortcut's user gesture
+  openPanel(tab);
   await handOver(tab, { ...(await grabSelection(tab.id)), action: ACTIONS[command] });
 });
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (!ACTIONS[info.menuItemId] || !tab) return;
-  chrome.sidePanel.open({ tabId: tab.id }).catch(() => {});
+  openPanel(tab);
   const text = (info.selectionText || "").trim();
   await handOver(tab, { ...(text ? { text } : await grabSelection(tab.id)), action: ACTIONS[info.menuItemId] });
 });

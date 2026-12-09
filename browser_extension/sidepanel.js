@@ -14,7 +14,11 @@ function status(msg, bad = false) {
 const call = (path, opts) => api(st.server, st.token, path, opts);
 const P = () => encodeURIComponent(st.project);
 
+// The tab this panel was opened in (the panel only shows in that tab).
+const OWN_TAB = Number(new URLSearchParams(location.search).get("tab")) || null;
+
 async function activeTab() {
+  if (OWN_TAB != null) return chrome.tabs.get(OWN_TAB).catch(() => null);
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   return tab || null;
 }
@@ -552,8 +556,10 @@ $("btn-find").addEventListener("click", findSelection);
 $("btn-check").addEventListener("click", () => checkClaim($("claim").value));
 $("btn-audit").addEventListener("click", auditDoc);
 $("btn-judge").addEventListener("click", judge);
-chrome.tabs.onActivated.addListener(() => { refreshDocHint(); loadProjects(); wlLoad(); });
-chrome.tabs.onUpdated.addListener((id, info) => { if (info.url) { refreshDocHint(); wlLoad(); } });
+chrome.tabs.onActivated.addListener(() => { if (OWN_TAB == null) { refreshDocHint(); loadProjects(); wlLoad(); } });
+chrome.tabs.onUpdated.addListener((id, info) => {
+  if (info.url && (OWN_TAB == null || id === OWN_TAB)) { refreshDocHint(); wl.loaded = false; wlLoad(); }
+});
 
 // The keyboard shortcut and the right-click menu hand the selection over through session storage.
 const ready = (async () => {
@@ -563,11 +569,15 @@ const ready = (async () => {
   await loadProjects();
 })();
 
-/** Handle a selection handed over by the shortcut or the menu, if it belongs to this window. */
+/** Handle a selection handed over by the shortcut or the menu, if it comes from this panel's tab. */
 async function takePending(p) {
   if (!p || Date.now() - p.ts > 15000) return;
-  const [tab, win] = await Promise.all([chrome.tabs.get(p.tabId).catch(() => null), chrome.windows.getCurrent()]);
-  if (!tab || tab.windowId !== win.id) return;   // the panel of the other window takes it
+  if (OWN_TAB != null) {
+    if (p.tabId !== OWN_TAB) return;               // the panel of that other tab takes it
+  } else {
+    const [tab, win] = await Promise.all([chrome.tabs.get(p.tabId).catch(() => null), chrome.windows.getCurrent()]);
+    if (!tab || tab.windowId !== win.id) return;
+  }
   await chrome.storage.session.remove("pending");
   await ready;
   usePending(p);
