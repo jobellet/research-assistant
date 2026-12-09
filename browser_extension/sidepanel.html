@@ -44,6 +44,21 @@
     </div>
   </section>
 
+  <section class="card" id="wl-card">
+    <div class="row">
+      <h2>Word limits</h2>
+      <button id="btn-wl-add" title="Uses the text selected in the document">New from selection</button>
+    </div>
+    <p class="hint" id="wl-hint">Select the sentence <em>before</em> the part to count and click <em>New from selection</em>,
+      then select the sentence <em>after</em> it and click <em>Set end</em>. (Or select the whole part at once: its first
+      and last sentences are then counted too.) The count updates live while you write.</p>
+    <div id="wl-pending" class="wl-pending" hidden>
+      <p class="hint">Start: <q id="wl-pending-start"></q><br />Now select the sentence after the part and click <em>Set end</em>.</p>
+      <div class="row gap"><button id="btn-wl-end" class="primary">Set end</button><button id="btn-wl-cancel">Cancel</button></div>
+    </div>
+    <div id="wl-list"></div>
+  </section>
+
   <section id="results-head" class="row" hidden>
     <h2 id="results-title">Results</h2>
     <button id="btn-judge" hidden title="Ask your AI provider (research-assistant Settings) whether each sentence supports the claim. Sends the claim and these sentences to that provider.">Check with AI</button>

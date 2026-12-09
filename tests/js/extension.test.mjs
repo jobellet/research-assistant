@@ -117,3 +117,28 @@ test("auto-numbered lists keep their numbers, including continued lists", () => 
   assert.equal(htmlToText(html),
     "References\n1. Smith A. Peat. https://doi.org/10.5555/x.1\n2. Jones B. Silt.\nNote between\n3. Lopez C. Reeds.\nbullet");
 });
+
+test("word limits: same counts as project_module/wordcount.py", async () => {
+  const { countBetween, countWords, splitSentences, ringSvg } = await import("../../browser_extension/lib.js");
+  const DOC = "Title of the paper\nAbstract\nWetlands store carbon in peat.12 They emit “methane” – a lot (Smith, 2001).\n" +
+    "Introduction\nPeat forms slowly, e.g. 1 mm per year.3,4 It is old.\nMethods\nWe sampled 12 sites.";
+  assert.equal(countWords("e.g. 1 mm – per year.3,4"), 5);
+  assert.equal(countWords("state-of-the-art “quotes” (Smith, 2001)"), 4);
+  let r = countBetween(DOC, "Abstract", "Introduction", 10);
+  assert.equal(r.words, 12); assert.equal(r.over, true); assert.equal(r.remaining, -2); assert.equal(r.percent, 120);
+  assert.equal(countBetween(DOC, "abstract", "introduction", null, true).words, 14);
+  r = countBetween(DOC, 'They emit "methane" - a  lot (Smith, 2001).', "Methods", 100);
+  assert.equal(r.words, 12); assert.equal(r.over, false);
+  const doc = "Alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu. One two three. End here.";
+  r = countBetween(doc, "Alpha beta gamma delta epsilon zeta CHANGED theta iota kappa lambda mu.", "End here.");
+  assert.equal(r.approximate, true); assert.equal(r.words, 3);
+  r = countBetween(doc, "CHANGED beta gamma delta epsilon zeta eta theta iota kappa lambda mu.", "End here.");
+  assert.equal(r.approximate, true); assert.equal(r.words, 3);
+  assert.match(countBetween(DOC, "Not there at all", "Methods").error, /start/);
+  assert.equal(countBetween(DOC, "Methods", "Abstract").found_end, false);
+  assert.deepEqual(splitSentences("Peat forms slowly.3,4 It is old. “Quoted” too!\nMethods"),
+    ["Peat forms slowly.3,4", "It is old.", "“Quoted” too!", "Methods"]);
+  assert.match(ringSvg(130, true), /class="ring over"/);
+  assert.match(ringSvg(50, false), /stroke-dashoffset="[\d.]+"/);
+  assert.match(ringSvg(null, false), />–</);
+});

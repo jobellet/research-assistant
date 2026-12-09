@@ -1,5 +1,5 @@
-import { DEFAULT_SERVER, VERDICT, api, docIdFromUrl, docMobilePathFromUrl, esc, htmlToText, looksLikeDocHtml,
-  normalizeServer, renderAudit, renderEvidence } from "./lib.js";
+import { DEFAULT_SERVER, VERDICT, api, countBetween, docIdFromUrl, docMobilePathFromUrl, esc, htmlToText,
+  looksLikeDocHtml, normalizeServer, renderAudit, renderEvidence, ringSvg, splitSentences } from "./lib.js";
 
 const $ = (id) => document.getElementById(id);
 const st = { server: DEFAULT_SERVER, token: "", project: "", groups: [], groupsProject: "", seq: 0,
@@ -289,6 +289,167 @@ $("results").addEventListener("click", async (e) => {
   }
 });
 
+
+// ------------------------------------------------------------------ word limits
+// Counters are kept per Google Doc in this browser (chrome.storage.local): two bounding
+// sentences, a limit, and whether the two sentences count. The Doc text is re-read every few
+// seconds while the panel is visible, so the rings follow what you type.
+const WL_POLL_MS = 3000;
+const wl = { docId: null, items: [], pendingStart: null, busy: false, timer: null };
+const short = (s, n = 70) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
+
+async function wlLoad() {
+  const tab = await activeTab();
+  const docId = docIdFromUrl(tab && tab.url);
+  if (docId === wl.docId && wl.loaded) return;
+  wl.docId = docId;
+  wl.loaded = true;
+  wl.pendingStart = null;
+  const { wordLimits = {} } = await chrome.storage.local.get("wordLimits");
+  wl.items = (docId && wordLimits[docId]) || [];
+  wlRender();
+  wlUpdate(true);
+}
+
+async function wlSave() {
+  if (!wl.docId) return;
+  const { wordLimits = {} } = await chrome.storage.local.get("wordLimits");
+  if (wl.items.length) wordLimits[wl.docId] = wl.items; else delete wordLimits[wl.docId];
+  await chrome.storage.local.set({ wordLimits });
+}
+
+function wlRender() {
+  $("btn-wl-add").disabled = !wl.docId;
+  $("wl-pending").hidden = !wl.pendingStart;
+  if (wl.pendingStart) $("wl-pending-start").textContent = short(wl.pendingStart, 120);
+  $("wl-hint").hidden = !!wl.items.length && !wl.pendingStart;
+  if (!wl.docId) { $("wl-list").innerHTML = `<p class="note">Open a Google Doc in this tab to set word limits.</p>`; return; }
+  $("wl-list").innerHTML = wl.items.map((it) => `<div class="wl" data-id="${esc(it.id)}">
+      <div class="wl-ring">${ringSvg(null, false)}</div>
+      <div>
+        <input class="wl-name" data-field="name" value="${esc(it.name)}" aria-label="Name of this part" />
+        <div class="wl-count" aria-live="polite">…</div>
+        <div class="wl-anchors" title="${esc(it.start)}
+…
+${esc(it.end)}">${it.inclusive ? "from" : "after"} “${esc(short(it.start, 50))}”
+          ${it.inclusive ? "to" : "until"} “${esc(short(it.end, 50))}”</div>
+        <div class="wl-controls">
+          <label>Limit <input type="number" min="1" step="1" data-field="limit" value="${esc(it.limit)}" /></label>
+          <label><input type="checkbox" data-field="inclusive" ${it.inclusive ? "checked" : ""} /> count these two sentences</label>
+          <button class="link" data-wl-remove="${esc(it.id)}" title="Remove this word limit">Remove</button>
+        </div>
+      </div></div>`).join("");
+}
+
+function wlShow(el, r, limit) {
+  const svg = el.querySelector(".ring");
+  const count = el.querySelector(".wl-count");
+  if (r.words == null) {
+    count.textContent = r.error || "Not found.";
+    count.className = "wl-count over";
+    svg.querySelector("text").textContent = "?";
+    return;
+  }
+  const over = !!r.over;
+  const fill = svg.querySelector(".fill");
+  const c = Number(fill.getAttribute("stroke-dasharray"));
+  const p = Math.max(0, Math.min(100, r.percent || 0));
+  fill.setAttribute("stroke-dashoffset", (c * (1 - p / 100)).toFixed(2));
+  svg.classList.toggle("over", over);
+  svg.querySelector("text").textContent = r.percent == null ? "–" : `${Math.round(r.percent)}%`;
+  svg.setAttribute("aria-label", `${r.words} of ${limit} words`);
+  count.className = "wl-count" + (over ? " over" : "");
+  count.textContent = `${r.words} / ${limit} words · ` + (over ? `${-r.remaining} too many` : `${r.remaining} left`) +
+    (r.approximate ? " · a bounding sentence was edited (found by its first or last words)" : "");
+}
+
+async function wlUpdate(force = false) {
+  if (!wl.items.length || wl.busy) return;
+  if (!force && document.visibilityState !== "visible") return;
+  const tab = await activeTab();
+  if (!tab || docIdFromUrl(tab.url) !== wl.docId) return;
+  wl.busy = true;
+  try {
+    const text = await docText(tab, WL_POLL_MS - 500);
+    wl.items.forEach((it) => {
+      const el = $("wl-list").querySelector(`.wl[data-id="${CSS.escape(it.id)}"]`);
+      if (el) wlShow(el, countBetween(text, it.start, it.end, it.limit, it.inclusive), it.limit);
+    });
+  } catch (e) {
+    $("wl-list").querySelectorAll(".wl-count").forEach((c) => { c.textContent = e.message; c.className = "wl-count over"; });
+  } finally {
+    wl.busy = false;
+  }
+}
+
+async function grabText() {
+  const tab = await activeTab();
+  if (!tab) return "";
+  const r = await chrome.runtime.sendMessage({ type: "grab-selection", tabId: tab.id }).catch((e) => ({ error: e.message }));
+  if (r && r.error) { status(r.error, true); return ""; }
+  if (!r || !r.text) { status("Nothing selected in the document.", true); return ""; }
+  return r.text;
+}
+
+async function wlAddFromSelection() {
+  await wlLoad();
+  const text = await grabText();
+  if (!text) return;
+  const sentences = splitSentences(text);
+  if (sentences.length >= 2) {          // the whole part was selected: count it, first and last sentences included
+    await wlAdd(sentences[0], sentences[sentences.length - 1], true);
+  } else {
+    wl.pendingStart = sentences[0] || text.trim();
+    wlRender();
+    wlUpdate(true);
+    status("Now select the sentence after the part and click “Set end”.");
+  }
+}
+
+async function wlSetEnd() {
+  const text = await grabText();
+  if (!text || !wl.pendingStart) return;
+  const sentences = splitSentences(text);
+  await wlAdd(wl.pendingStart, sentences[0] || text.trim(), false);
+}
+
+async function wlAdd(start, end, inclusive) {
+  const last = wl.items[wl.items.length - 1];
+  wl.items.push({ id: String(Date.now()), name: `Part ${wl.items.length + 1}`, start, end, inclusive,
+    limit: (last && last.limit) || 250 });
+  wl.pendingStart = null;
+  await wlSave();
+  wlRender();
+  status("Word limit added: set the limit next to the ring.");
+  await wlUpdate(true);
+}
+
+$("wl-list").addEventListener("change", async (e) => {
+  const row = e.target.closest(".wl");
+  const it = row && wl.items.find((x) => x.id === row.dataset.id);
+  if (!it) return;
+  const f = e.target.dataset.field;
+  if (f === "limit") it.limit = Math.max(1, parseInt(e.target.value, 10) || it.limit);
+  else if (f === "inclusive") it.inclusive = e.target.checked;
+  else if (f === "name") it.name = e.target.value.trim() || it.name;
+  await wlSave();
+  if (f === "inclusive") wlRender();
+  await wlUpdate(true);
+});
+$("wl-list").addEventListener("click", async (e) => {
+  const id = e.target.dataset && e.target.dataset.wlRemove;
+  if (!id) return;
+  wl.items = wl.items.filter((x) => x.id !== id);
+  await wlSave();
+  wlRender();
+  wlUpdate(true);
+});
+$("btn-wl-add").addEventListener("click", wlAddFromSelection);
+$("btn-wl-end").addEventListener("click", wlSetEnd);
+$("btn-wl-cancel").addEventListener("click", () => { wl.pendingStart = null; wlRender(); status(""); });
+document.addEventListener("visibilitychange", () => wlUpdate());
+wl.timer = setInterval(() => wlUpdate(), WL_POLL_MS);
+
 // ------------------------------------------------------------------ wiring
 async function refreshDocHint() {
   const tab = await activeTab();
@@ -308,13 +469,14 @@ $("btn-clipboard").addEventListener("click", checkClipboard);
 $("btn-check").addEventListener("click", () => checkClaim($("claim").value));
 $("btn-audit").addEventListener("click", auditDoc);
 $("btn-judge").addEventListener("click", judge);
-chrome.tabs.onActivated.addListener(() => { refreshDocHint(); loadProjects(); });
-chrome.tabs.onUpdated.addListener((id, info) => { if (info.url) { refreshDocHint(); } });
+chrome.tabs.onActivated.addListener(() => { refreshDocHint(); loadProjects(); wlLoad(); });
+chrome.tabs.onUpdated.addListener((id, info) => { if (info.url) { refreshDocHint(); wlLoad(); } });
 
 // The keyboard shortcut and the right-click menu hand the selection over through session storage.
 const ready = (async () => {
   await loadSettings();
   await refreshDocHint();
+  await wlLoad();
   await loadProjects();
 })();
 

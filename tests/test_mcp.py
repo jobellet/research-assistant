@@ -324,3 +324,23 @@ def test_check_claim_stays_valid_json_when_many_papers(lib):
     assert out["whole_claim"]["papers"][0]["cited"] is True
 
 
+
+
+def test_word_count_tool_from_text_and_project_draft(lib):
+    doc = ("Introduction\nFirst we set the scene. Here come seven words of real content. "
+           "And here five more words. Methods start here with a sentence.")
+    app = FakeApp()
+    app.get = lambda path: (app.calls.append(("GET", path, None)), {"name": "p", "content": doc})[1]
+    s = McpServer("full", lib, app=app)
+    tools = {t["name"]: t for t in s.handle(rpc("tools/list"))["result"]["tools"]}
+    assert tools["word_count"]["annotations"]["readOnlyHint"] is True
+    err, text = call(s, "word_count", text=doc, start_sentence="First we set the scene.",
+                     end_sentence="Methods start here with a sentence.", limit=10)
+    out = json.loads(text)
+    assert not err and out["words"] == 12 and out["over"] is True and out["percent"] == 120.0 and out["remaining"] == -2
+    err, text = call(s, "word_count", project="My paper", start_sentence="First we set the scene.",
+                     end_sentence="Methods start here with a sentence.", include_anchors=True)
+    out = json.loads(text)
+    assert not err and out["words"] == 23 and out["percent"] is None
+    assert app.calls[-1][1] == "/api/projects/My%20paper/draft"
+    assert call(s, "word_count", text=doc, start_sentence="", end_sentence="x")[0] is True

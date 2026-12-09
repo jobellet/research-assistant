@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Research Assistant: check citations",
-  "version": "0.1.1",
-  "description": "Check the claims and citations of a Google Doc (or any page) against the papers of a project of your local research-assistant server.",
+  "version": "0.2.0",
+  "description": "Check the claims and citations of a Google Doc (or any page) against the papers of a project of your local research-assistant server, and keep parts of the Doc within a word limit.",
   "action": {
     "default_title": "Research Assistant: check citations"
   },

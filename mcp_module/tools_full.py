@@ -125,6 +125,19 @@ SPECS: Dict[str, Any] = {
                  "offset": _s("integer", "First citing sentence to return (default 0)", minimum=0),
                  "limit": _s("integer", "Citing sentences per call (default 10, max 30)", minimum=1, maximum=30)}, []),
         READ_WEB),
+    "word_count": (
+        "Count the words between two sentences of a manuscript and compare them with a word limit (for example the "
+        "Introduction must stay under 500 words). Give the two sentences that bound the section (copied as they are; "
+        "if one was edited since, its first or last six words are enough) and either the text or a project (its "
+        "draft is used). By default the two sentences themselves are not counted. Returns words, limit, percent, "
+        "over (true when the limit is exceeded) and remaining.",
+        _schema({"start_sentence": _s("string", "Sentence just before the section (or its first sentence with include_anchors)"),
+                 "end_sentence": _s("string", "Sentence just after the section (or its last sentence with include_anchors)"),
+                 "limit": _s("integer", "Word limit (optional)", minimum=1),
+                 "include_anchors": _s("boolean", "Also count the two sentences (default false)"),
+                 "text": _s("string", "The manuscript text (if omitted, the project's draft is used)"),
+                 "project": PROJECT},
+                ["start_sentence", "end_sentence"]), READ),
     "sync_project_zotero": (
         "Bring a project's papers up to date with its linked Zotero collection (copies new PDFs into the library, "
         "indexes them, adds BibTeX entries). Runs in the background: see project_references.",
@@ -409,6 +422,21 @@ def make_handlers(server) -> Dict[str, Callable[[Dict], str]]:
         r = app().post(f"/api/projects/{proj_q}/evidence", {"text": text[:5000], "per_paper": per})
         return _clip(_evidence_summary(r, max_papers=max_papers))
 
+    def word_count(args):
+        from project_module.wordcount import count_between
+        start, end = str(args.get("start_sentence") or "").strip(), str(args.get("end_sentence") or "").strip()
+        if not start or not end:
+            raise ValueError("start_sentence and end_sentence are required")
+        text = args.get("text")
+        if not text:
+            d = app().get(f"/api/projects/{_pq(args)}/draft")
+            text = (d or {}).get("content", "") if isinstance(d, dict) else str(d or "")
+        limit = args.get("limit")
+        limit = int(limit) if limit not in (None, "", 0) else None
+        if limit is not None and limit < 1:
+            raise ValueError("limit must be at least 1")
+        return _clip(count_between(str(text), start, end, limit, bool(args.get("include_anchors", False))))
+
     return {
         "check_in_library": check, "add_to_library": add_to_library,
         "processing_status": lambda a: _clip(app().get("/api/status")),
@@ -427,5 +455,6 @@ def make_handlers(server) -> Dict[str, Callable[[Dict], str]]:
         "project_references": lambda a: _clip(app().get(f"/api/projects/{_pq(a)}/refs")),
         "check_claim": check_claim,
         "audit_citations": audit_citations,
+        "word_count": word_count,
         "sync_project_zotero": lambda a: _clip(app().post(f"/api/projects/{_pq(a)}/sync", {})),
     }

@@ -236,3 +236,90 @@ export function docMobilePath(docId) {
 export function looksLikeDocHtml(html) {
   return /class="[^"]*\bdoc-content\b/.test(String(html || ""));
 }
+
+// ------------------------------------------------------------------ word limits
+// Same rules as project_module/wordcount.py (keep both in step): a word is a run of
+// non-space characters containing a letter or digit; the two bounding sentences are found
+// after normalising quotes, dashes and spaces, or by their first or last six words if edited.
+const QUOTE_DASH = { "‘": "'", "’": "'", "‚": "'", "‛": "'", "′": "'",
+  "“": '"', "”": '"', "„": '"', "‟": '"', "″": '"',
+  "‐": "-", "‑": "-", "‒": "-", "–": "-", "—": "-", "−": "-",
+  " ": " ", " ": " ", " ": " ", "​": "", "‌": "", "‍": "", "﻿": "" };
+const EDGE_WORDS = 6;
+
+export function normalizeText(text) {
+  return String(text || "").normalize("NFC").replace(/[‘-‟′″‐-—−   ​-‍﻿]/g,
+    (c) => (c in QUOTE_DASH ? QUOTE_DASH[c] : c)).toLowerCase().replace(/\s+/g, " ").trim();
+}
+
+export function countWords(text) {
+  return (String(text || "").match(/\S+/g) || []).filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
+}
+
+/** [begin, end, approximate] of a sentence in the normalised document, or null. */
+export function findAnchor(normDoc, sentence, from = 0) {
+  const s = normalizeText(sentence);
+  if (!s) return null;
+  const i = normDoc.indexOf(s, from);
+  if (i >= 0) return [i, i + s.length, false];
+  const words = s.split(" ");
+  if (words.length < 2 * EDGE_WORDS) return null;
+  const head = words.slice(0, EDGE_WORDS).join(" "), tail = words.slice(-EDGE_WORDS).join(" ");
+  const ih = normDoc.indexOf(head, from);
+  const it = normDoc.indexOf(tail, ih >= 0 ? ih : from);
+  if (ih >= 0 && it >= 0 && it - ih <= 3 * s.length) return [ih, it + tail.length, true];
+  if (ih >= 0) {
+    const re = /[.!?](?=\s|$)/g;
+    re.lastIndex = ih + head.length;
+    const m = re.exec(normDoc);
+    return [ih, m ? m.index + 1 : Math.min(normDoc.length, ih + s.length), true];
+  }
+  if (it >= 0) {
+    const a = normDoc.lastIndexOf(". ", it), b = normDoc.lastIndexOf("\n", it);
+    const cut = Math.max(a >= from ? a : -1, b >= from ? b : -1);
+    return [cut >= 0 ? cut + 2 : from, it + tail.length, true];
+  }
+  return null;
+}
+
+/** Words between (or including) two sentences of ``text``; same result shape as the MCP tool. */
+export function countBetween(text, startSentence, endSentence, limit = null, includeAnchors = false) {
+  const doc = normalizeText(text);
+  const out = { found_start: false, found_end: false, words: null, limit, percent: null, over: null,
+    remaining: null, approximate: false };
+  const a = findAnchor(doc, startSentence);
+  if (!a) { out.error = "The start sentence is not in the text."; return out; }
+  out.found_start = true;
+  const b = findAnchor(doc, endSentence, a[1]);
+  if (!b) { out.error = "The end sentence is not in the text after the start sentence."; return out; }
+  out.found_end = true;
+  out.approximate = a[2] || b[2];
+  const n = countWords(includeAnchors ? doc.slice(a[0], b[1]) : doc.slice(a[1], b[0]));
+  out.words = n;
+  if (limit) {
+    out.percent = Math.round(1000 * n / limit) / 10;
+    out.over = n > limit;
+    out.remaining = limit - n;
+  }
+  return out;
+}
+
+/** Sentences of a selection: by line, then after . ! ? (citation numbers glued to the stop stay with it). */
+export function splitSentences(text) {
+  return String(text || "").split(/\n+/).flatMap((line) =>
+    line.split(/(?<=[.!?]["'”’)\]]?[\d,–-]*)\s+(?=["“(\[]?[\p{Lu}\d])/u))
+    .map((s) => s.trim()).filter((s) => countWords(s) > 0);
+}
+
+/** SVG progress ring: the circle closes at 100 % and turns red above the limit. */
+export function ringSvg(percent, over, size = 56) {
+  const r = size / 2 - 5, c = 2 * Math.PI * r;
+  const p = Math.max(0, Math.min(100, Number(percent) || 0));
+  const cls = over ? "ring over" : "ring";
+  const label = percent == null ? "–" : `${Math.round(percent)}%`;
+  return `<svg class="${cls}" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" role="img" aria-label="${esc(label)} of the limit">` +
+    `<circle class="track" cx="${size / 2}" cy="${size / 2}" r="${r}" />` +
+    `<circle class="fill" cx="${size / 2}" cy="${size / 2}" r="${r}" stroke-dasharray="${c.toFixed(2)}" ` +
+    `stroke-dashoffset="${(c * (1 - p / 100)).toFixed(2)}" transform="rotate(-90 ${size / 2} ${size / 2})" />` +
+    `<text x="50%" y="50%" dominant-baseline="central" text-anchor="middle">${esc(label)}</text></svg>`;
+}

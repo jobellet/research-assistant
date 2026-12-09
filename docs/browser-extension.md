@@ -59,6 +59,26 @@ takes a few minutes; one audit per project runs at a time. The result lists DOI 
 project, references never cited, the evidence for each citation and possibly
 missing citations. The report is also saved in the project (`citation_audit.json`).
 
+## Word limits (live)
+
+Keep a part of the Doc (an abstract, a section, a cover letter paragraph) under a word limit:
+
+1. Select the sentence **just before** the part and click **New from selection** in *Word limits*.
+2. Select the sentence **just after** the part and click **Set end**. Only the words between the two
+   sentences are counted. (Or select the whole part at once and click *New from selection*: its first and
+   last sentences are then counted too; the *count these two sentences* box switches between the two.)
+3. Type the limit next to the ring.
+
+The ring fills as the part grows and closes at 100 %; above the limit it turns red and says how many words
+are too many. While the panel is open the Doc is re-read every 3 seconds, so the count follows what you type
+(Google Docs needs a second or two to save). You can keep several limits per Doc, rename them, and they are
+remembered in this browser for that Doc. A word is anything between spaces that contains a letter or a digit,
+as in Google Docs' own count (citation numbers glued to a word do not add words). If you edit one of the two
+bounding sentences, it is still found by its first or last six words; if it is deleted, the panel says so and
+you set the limit again.
+
+The same count is available to AI assistants through the MCP tool `word_count`.
+
 ## How it works, and what it can access
 
 - Google Docs draws its text on a canvas, so the selection is not visible to web
