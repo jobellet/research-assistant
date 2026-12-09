@@ -9,6 +9,11 @@ chrome.runtime.onInstalled.addListener(() => {
     title: "Check this claim in my references",
     contexts: ["selection"],
   });
+  chrome.contextMenus.create({
+    id: "find-citation",
+    title: "Find a citation for this sentence",
+    contexts: ["selection"],
+  });
 });
 
 /**
@@ -72,17 +77,20 @@ async function handOver(tab, grabbed) {
   await chrome.storage.session.set({ pending: { ...grabbed, tabId: tab.id, ts: Date.now() } });
 }
 
+// 'action' tells the panel what to do with the selection: check it, or find a citation for it.
+const ACTIONS = { "check-selection": "check", "find-citation": "find" };
+
 chrome.commands.onCommand.addListener(async (command, tab) => {
-  if (command !== "check-selection" || !tab) return;
+  if (!ACTIONS[command] || !tab) return;
   chrome.sidePanel.open({ tabId: tab.id }).catch(() => {});   // needs the shortcut's user gesture
-  await handOver(tab, await grabSelection(tab.id));
+  await handOver(tab, { ...(await grabSelection(tab.id)), action: ACTIONS[command] });
 });
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
-  if (info.menuItemId !== "check-selection" || !tab) return;
+  if (!ACTIONS[info.menuItemId] || !tab) return;
   chrome.sidePanel.open({ tabId: tab.id }).catch(() => {});
   const text = (info.selectionText || "").trim();
-  await handOver(tab, text ? { text } : await grabSelection(tab.id));
+  await handOver(tab, { ...(text ? { text } : await grabSelection(tab.id)), action: ACTIONS[info.menuItemId] });
 });
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {

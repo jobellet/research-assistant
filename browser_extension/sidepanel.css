@@ -68,3 +68,6 @@ kbd { border: 1px solid var(--line); border-radius: 3px; padding: 0 3px; font-si
 .ring text { fill: var(--text); font: 600 12px system-ui, sans-serif; }
 .ring.over text { fill: var(--bad); }
 @media (prefers-reduced-motion: reduce) { .ring .fill { transition: none; } }
+.online-box { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 8px; }
+h3 + .paper, h3 + .note { margin-top: 4px; }
+#results h3 { margin-top: 12px; }

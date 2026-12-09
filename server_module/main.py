@@ -194,6 +194,9 @@ refs_api.configure(
     library_dir=LIBRARY_DIR,
     on_library_changed=lambda: _on_library_changed(),
     add_citation=lambda project, hash_id: _add_to_bib(project, hash_id),
+    related_to_text=lambda text, sources=("openalex", "semantic_scholar", "crossref"), limit=10:
+        discovery.related_to_text(text, sources=sources, limit=limit, library_dir=LIBRARY_DIR,
+                                  bow_index=_load_bow_index()),
 )
 app.include_router(refs_api.router)
 

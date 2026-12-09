@@ -142,3 +142,31 @@ test("word limits: same counts as project_module/wordcount.py", async () => {
   assert.match(ringSvg(50, false), /stroke-dashoffset="[\d.]+"/);
   assert.match(ringSvg(null, false), />–</);
 });
+
+test("find a citation: project and library results, web search only on click, safe links", async () => {
+  const { renderSuggestions, renderOnline } = await import("../../browser_extension/lib.js");
+  const data = { claim: "Reefs store <carbon>.", not_indexed: ["x"],
+    project: [{ hash_id: "h1", title: "Reef carbon", authors: "Doe", year: "2020", in_project: true,
+      reference: "Doe J (2020) Reef carbon. https://doi.org/10.5555/r", passages: [{ text: "Reefs store carbon.", page: 3, similarity: 0.81 }] }],
+    library: [{ hash_id: "h2", title: "Lake ice", in_project: false, reference: "Roe R (2001) Lake ice.", passages: [] }] };
+  const html = renderSuggestions(data);
+  assert.match(html, /Reefs store &lt;carbon&gt;\./);
+  assert.match(html, /data-copy="Doe J \(2020\) Reef carbon\. https:\/\/doi\.org\/10\.5555\/r"/);
+  assert.match(html, /data-pdf="h1" data-page="3"/);
+  assert.match(html, /data-add-project="h2"/);
+  assert.doesNotMatch(html, /data-add-project="h1"/);
+  assert.match(html, /id="btn-online"/);
+  assert.match(html, /shared words/);
+  const cands = [];
+  const online = renderOnline({ results: [
+    { title: "Web <b>paper</b>", authors: "Hopper", year: "2020", doi: "10.5555/w", reference: "Hopper G (2020) Web paper.",
+      downloadable: true, in_library: false, candidate: { doi: "10.5555/w" } },
+    { title: "Bad link", url: "javascript:alert(1)", reference: "x", in_library: true, hash_id: "h9" }] }, cands);
+  assert.match(online, /Web &lt;b&gt;paper&lt;\/b&gt;/);
+  assert.match(online, /data-open="https:\/\/doi\.org\/10\.5555\/w"/);
+  assert.match(online, /data-fetch="0"/);
+  assert.match(online, /data-add-project="h9"/);
+  assert.doesNotMatch(online, /javascript:/);
+  assert.deepEqual(cands[0], { doi: "10.5555/w" });
+  assert.match(renderOnline({ results: [] }, []), /Nothing found/);
+});

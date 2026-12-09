@@ -40,9 +40,11 @@ _ctx: Dict[str, Callable] = {}
 
 
 def configure(*, project_path: Callable[[str], Path], get_searcher: Callable, library_dir: Path,
-              on_library_changed: Callable[[], None], add_citation: Callable[[str, str], Optional[str]]):
+              on_library_changed: Callable[[], None], add_citation: Callable[[str, str], Optional[str]],
+              related_to_text: Optional[Callable[..., Dict]] = None):
     _ctx.update(project_path=project_path, get_searcher=get_searcher, library_dir=Path(library_dir),
-                on_library_changed=on_library_changed, add_citation=add_citation)
+                on_library_changed=on_library_changed, add_citation=add_citation,
+                related_to_text=related_to_text)
 
 
 # ---------------------------------------------------------------------------
@@ -641,3 +643,78 @@ def get_citation_audit(name: str):
     except (OSError, ValueError):
         report = None
     return {"job": job, "report": report}
+
+
+# ---------------------------------------------------------------------------
+# Find a citation for a sentence that has none (project, library, then the web on request)
+# ---------------------------------------------------------------------------
+class SuggestRequest(BaseModel):
+    text: str
+    library: bool = True           # also search the rest of the local library
+    max_project: int = 5
+    max_library: int = 6
+    per_paper: int = 2
+
+
+class OnlineSuggestRequest(BaseModel):
+    text: str
+    limit: int = 10
+
+
+def _check_sentence(text: str) -> None:
+    if len(text) > MAX_CLAIM_CHARS:
+        raise HTTPException(status_code=413, detail="Select a shorter passage (at most 5000 characters).")
+
+
+def _doi_lookup(doi: str):
+    """Year and journal of a DOI from Crossref (only the DOI is sent)."""
+    from audit_module.citation_audit import crossref_lookup
+    return crossref_lookup(doi, timeout=6.0)
+
+
+def _library_search(query: str, n: int) -> List[Dict]:
+    searcher = _ctx["get_searcher"]()
+    if not searcher:
+        return []
+    try:
+        return [{"hash_id": r["hash_id"], "score": r.get("score")} for r in searcher.search(query, n_results=n)]
+    except Exception as e:                      # an empty or rebuilding index: project results still count
+        logger.warning(f"Library search for a citation failed: {e}")
+        return []
+
+
+@router.post("/api/projects/{name}/suggest-citations")
+def suggest_citations(name: str, req: SuggestRequest):
+    """Papers to cite for a sentence: the project's, then the rest of the library (all local)."""
+    from project_module.suggest import suggest
+    _check_sentence(req.text)
+    refs = _refs(name)
+    papers = refs.load()["papers"]
+    try:
+        result = suggest(req.text, papers, get_encoder(), _ctx["library_dir"],
+                         library_search=_library_search if req.library else None,
+                         max_project=max(0, min(req.max_project, 10)), max_library=max(0, min(req.max_library, 15)),
+                         per_paper=max(1, min(req.per_paper, 5)), doi_lookup=_doi_lookup)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    in_project = {p["hash_id"] for p in papers}
+    for p in result["project"]:
+        p["in_project"] = True
+    for p in result["library"]:
+        p["in_project"] = p["hash_id"] in in_project
+    return result
+
+
+@router.post("/api/projects/{name}/suggest-citations/online")
+def suggest_citations_online(name: str, req: OnlineSuggestRequest):
+    """Web search (OpenAlex, Semantic Scholar, arXiv) for a sentence. Sends the sentence to them."""
+    from project_module.suggest import online_suggestions
+    _check_sentence(req.text)
+    _refs(name)
+    if not _ctx.get("related_to_text"):
+        raise HTTPException(status_code=503, detail="Online search is not available.")
+    try:
+        search = lambda claim, source, n: (_ctx["related_to_text"](claim, sources=(source,), limit=n) or {}).get("results", [])
+        return online_suggestions(req.text, search, limit=max(1, min(req.limit, 20)))
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))

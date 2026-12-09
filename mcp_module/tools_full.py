@@ -125,6 +125,19 @@ SPECS: Dict[str, Any] = {
                  "offset": _s("integer", "First citing sentence to return (default 0)", minimum=0),
                  "limit": _s("integer", "Citing sentences per call (default 10, max 30)", minimum=1, maximum=30)}, []),
         READ_WEB),
+    "find_citation": (
+        "Find papers to cite for a sentence of the manuscript that has no citation yet. Searches the project's papers "
+        "sentence by sentence, then the rest of the local library (closest papers by meaning, then their best "
+        "sentences), and with online=true also OpenAlex, Semantic Scholar and arXiv (this sends the sentence to those "
+        "services: only do it when the user agrees). Each paper comes with a formatted reference and whether it is "
+        "already in the project. Read the sentences and judge whether they really support the sentence before "
+        "suggesting a citation; add a library paper to the project with add_citation.",
+        _schema({"project": PROJECT,
+                 "text": _s("string", "The sentence (citation markers are ignored)"),
+                 "library": _s("boolean", "Also search the rest of the local library (default true)"),
+                 "online": _s("boolean", "Also search the web; sends the sentence to OpenAlex/Semantic Scholar/arXiv (default false)"),
+                 "max_papers": _s("integer", "Papers per source (default 5, max 10)", minimum=1, maximum=10)},
+                ["text"]), READ_WEB),
     "word_count": (
         "Count the words between two sentences of a manuscript and compare them with a word limit (for example the "
         "Introduction must stay under 500 words). Give the two sentences that bound the section (copied as they are; "
@@ -437,6 +450,32 @@ def make_handlers(server) -> Dict[str, Callable[[Dict], str]]:
             raise ValueError("limit must be at least 1")
         return _clip(count_between(str(text), start, end, limit, bool(args.get("include_anchors", False))))
 
+    def find_citation(args):
+        text = str(args.get("text", "")).strip()
+        if not text:
+            raise ValueError("text is empty")
+        n = max(1, min(int(args.get("max_papers") or 5), 10))
+        body = {"text": text[:5000], "library": bool(args.get("library", True)), "max_project": n, "max_library": n,
+                "per_paper": 2}
+        r = app().post(f"/api/projects/{_pq(args)}/suggest-citations", body)
+
+        def paper(p):
+            return {"title": p.get("title"), "authors": p.get("authors"), "year": p.get("year"),
+                    "id": p.get("hash_id"), "in_project": p.get("in_project"), "bib_key": p.get("bib_key"),
+                    "reference": p.get("reference"),
+                    "sentences": [{"text": s.get("text"), "page": s.get("page"),
+                                   "similarity": s.get("similarity")} for s in (p.get("passages") or [])[:2]]}
+        out = {"sentence": r.get("claim"), "project": [paper(p) for p in r.get("project", [])],
+               "library": [paper(p) for p in r.get("library", [])]}
+        if r.get("not_indexed"):
+            out["note"] = f"{len(r['not_indexed'])} paper(s) are matched by shared words until their sentences are indexed."
+        if args.get("online"):
+            o = app().post(f"/api/projects/{_pq(args)}/suggest-citations/online", {"text": text[:5000], "limit": n})
+            out["online"] = [{k: c.get(k) for k in ("title", "authors", "year", "venue", "doi", "url", "reference",
+                                                     "in_library", "citation_count")} | {"abstract": (c.get("abstract") or "")[:400]}
+                             for c in o.get("results", [])]
+        return _clip(out)
+
     return {
         "check_in_library": check, "add_to_library": add_to_library,
         "processing_status": lambda a: _clip(app().get("/api/status")),
@@ -456,5 +495,6 @@ def make_handlers(server) -> Dict[str, Callable[[Dict], str]]:
         "check_claim": check_claim,
         "audit_citations": audit_citations,
         "word_count": word_count,
+        "find_citation": find_citation,
         "sync_project_zotero": lambda a: _clip(app().post(f"/api/projects/{_pq(a)}/sync", {})),
     }

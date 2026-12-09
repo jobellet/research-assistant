@@ -175,6 +175,7 @@ Notes:
 | `project_references` | a project's papers (Zotero collection and papers added by hand) | no |
 | `check_claim` | the sentences of a project's papers (or linked `zotero_collection`) that match a claim, cited paper first ([details](zotero-projects.md)) | no |
 | `audit_citations` | checks **every** citation of a project's draft: best sentences of each cited paper, references missing from the project, numbers without a reference, uncited references, DOIs checked in Crossref, better-matching papers, possibly missing citations ([details](zotero-projects.md#5-audit-all-citations-of-the-draft)) | no (looks DOIs up in Crossref) |
+| `find_citation` | papers to cite for a sentence without a citation: the project's papers, then the rest of the library (best sentences, formatted reference); with `online` also OpenAlex/Semantic Scholar/Crossref | no (with `online`, sends the sentence to those services; DOIs to Crossref) |
 | `word_count` | words between two sentences of a text or a project's draft, against a word limit (percent, over, remaining); same rules as the browser extension's word limits | no |
 | `sync_project_zotero` | update a project's papers from its Zotero collection | **copies PDFs into the library, edits `references.bib`** |
 

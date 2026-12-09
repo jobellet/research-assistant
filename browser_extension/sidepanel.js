@@ -1,9 +1,11 @@
 import { DEFAULT_SERVER, VERDICT, api, countBetween, docIdFromUrl, docMobilePathFromUrl, esc, htmlToText,
-  looksLikeDocHtml, normalizeServer, renderAudit, renderEvidence, ringSvg, splitSentences } from "./lib.js";
+  looksLikeDocHtml, normalizeServer, renderAudit, renderEvidence, renderOnline, renderSuggestions, ringSvg, splitSentences }
+  from "./lib.js";
 
 const $ = (id) => document.getElementById(id);
 const st = { server: DEFAULT_SERVER, token: "", project: "", groups: [], groupsProject: "", seq: 0,
-  aiEnabled: false, docCache: { key: null, text: null, at: 0 }, auditTimer: null };
+  aiEnabled: false, docCache: { key: null, text: null, at: 0 }, auditTimer: null, findText: "", findProject: "",
+  candidates: [] };
 
 function status(msg, bad = false) {
   $("status").textContent = msg || "";
@@ -188,7 +190,7 @@ async function checkSelection() {
 async function usePending(r) {
   if (!r) return;
   if (r.error) { status(r.error, true); return; }
-  if (r.text) { await checkClaim(r.text, r.tabId); return; }
+  if (r.text) { await (r.action === "find" ? findCitation(r.text) : checkClaim(r.text, r.tabId)); return; }
   status(r.docs ? "Nothing selected, or Google Docs did not hand over the selection: select the sentence, press ⌘C / Ctrl+C, then click “Check copied text”."
     : "Nothing selected in the page.", true);
 }
@@ -223,6 +225,63 @@ async function judge() {
     status(e.message, true);
     btn.textContent = "Check with AI";
     btn.disabled = false;
+  }
+}
+
+
+// ------------------------------------------------------------------ find a citation
+async function findCitation(text) {
+  text = (text || "").replace(/\s+/g, " ").trim();
+  if (!text) { status("Nothing selected.", true); return; }
+  if (!st.project) { status(noProjectMessage(), true); return; }
+  if (text.length > 5000) { status("Select a shorter passage (at most 5000 characters).", true); return; }
+  const seq = ++st.seq;
+  clearInterval(st.auditTimer);
+  st.findText = text;
+  st.findProject = st.project;
+  st.candidates = [];
+  $("results-head").hidden = false;
+  $("results-title").textContent = "Papers to cite";
+  $("btn-judge").hidden = true;
+  $("results").innerHTML = `<p class="note">Searching the project and the library for “${esc(text.slice(0, 200))}”…</p>`;
+  try {
+    const data = await call(`/api/projects/${encodeURIComponent(st.project)}/suggest-citations`, {
+      method: "POST", body: { text, library: true } });
+    if (seq !== st.seq) return;
+    $("results").innerHTML = renderSuggestions(data);
+    status("");
+  } catch (e) {
+    if (seq === st.seq) $("results").innerHTML = `<p class="note bad">${esc(e.message)}</p>`;
+  }
+}
+
+async function findOnline(btn) {
+  const seq = st.seq;
+  btn.disabled = true;
+  btn.textContent = "Searching the web…";
+  try {
+    const data = await call(`/api/projects/${encodeURIComponent(st.findProject)}/suggest-citations/online`, {
+      method: "POST", body: { text: st.findText, limit: 10 } });
+    if (seq !== st.seq) return;
+    $("online-results").innerHTML = renderOnline(data, st.candidates);
+    btn.textContent = "Searched the web ✓";
+  } catch (e) {
+    if (seq !== st.seq) return;
+    $("online-results").innerHTML = `<p class="note bad">${esc(e.message)}</p>`;
+    btn.textContent = "Search the web";
+    btn.disabled = false;
+  }
+}
+
+async function findSelection() {
+  const tab = await activeTab();
+  if (!tab) return;
+  status("Reading the selection…");
+  try {
+    const r = await chrome.runtime.sendMessage({ type: "grab-selection", tabId: tab.id });
+    await usePending({ ...(r || {}), tabId: tab.id, action: "find" });
+  } catch (e) {
+    status(String((e && e.message) || e), true);
   }
 }
 
@@ -284,8 +343,31 @@ $("results").addEventListener("click", async (e) => {
       setTimeout(() => URL.revokeObjectURL(url), 10 * 60 * 1000);
     } catch (err) { status(err.message, true); }
   } else if (b.dataset.copy) {
+    const label = b.dataset.label || (b.dataset.label = b.textContent);
     try { await navigator.clipboard.writeText(b.dataset.copy); b.textContent = "Copied!"; } catch (err) { status("Copy failed.", true); }
-    setTimeout(() => { b.textContent = "Copy"; }, 1200);
+    setTimeout(() => { b.textContent = label; }, 1200);
+  } else if (b.id === "btn-online") {
+    await findOnline(b);
+  } else if (b.dataset.open) {
+    if (/^https:\/\//.test(b.dataset.open)) chrome.tabs.create({ url: b.dataset.open });
+  } else if (b.dataset.addProject) {
+    b.disabled = true;
+    try {
+      const r = await call(`/api/projects/${encodeURIComponent(st.findProject || st.project)}/papers`, {
+        method: "POST", body: { hash_id: b.dataset.addProject } });
+      b.textContent = r.status === "added" ? `Added (${r.bib_key})` : "Already in the project";
+    } catch (err) { status(err.message, true); b.disabled = false; }
+  } else if (b.dataset.fetch) {
+    const c = st.candidates[Number(b.dataset.fetch)];
+    if (!c) return;
+    b.disabled = true;
+    b.textContent = "Downloading…";
+    try {
+      const r = await call("/api/discover/fetch", { method: "POST", body: { candidate: c, process: true } });
+      b.textContent = { downloaded: "Downloaded: in the library after processing", in_library: "Already in the library",
+        exists: "Already downloaded", no_pdf: "No open-access PDF", failed: "Download failed" }[r.status] || "Done";
+      if (r.status === "no_pdf" || r.status === "failed") b.classList.add("bad");
+    } catch (err) { status(err.message, true); b.textContent = "Add to library"; b.disabled = false; }
   }
 });
 
@@ -466,6 +548,7 @@ $("btn-save").addEventListener("click", saveSettings);
 $("project").addEventListener("change", chooseProject);
 $("btn-selection").addEventListener("click", checkSelection);
 $("btn-clipboard").addEventListener("click", checkClipboard);
+$("btn-find").addEventListener("click", findSelection);
 $("btn-check").addEventListener("click", () => checkClaim($("claim").value));
 $("btn-audit").addEventListener("click", auditDoc);
 $("btn-judge").addEventListener("click", judge);

@@ -323,3 +323,69 @@ export function ringSvg(percent, over, size = 56) {
     `stroke-dashoffset="${(c * (1 - p / 100)).toFixed(2)}" transform="rotate(-90 ${size / 2} ${size / 2})" />` +
     `<text x="50%" y="50%" dominant-baseline="central" text-anchor="middle">${esc(label)}</text></svg>`;
 }
+
+// ------------------------------------------------------------------ find a citation
+function suggestedPaperHtml(p, where) {
+  const meta = [p.authors, p.year].filter(Boolean).join(", ");
+  let h = `<div class="paper"><div class="title">${p.in_project ? '<span class="cited">in project</span> ' : ""}` +
+    `${esc(p.title || p.hash_id)}${meta ? ` <span class="meta">(${esc(meta)})</span>` : ""}</div>`;
+  (p.passages || []).forEach((s) => {
+    const sim = s.similarity != null ? `${Math.round(s.similarity * 100)}% similar` : "word match";
+    h += `<div class="passage">${s.before ? `<span class="ctx">${esc(s.before)} </span>` : ""}<mark>${esc(s.text)}</mark>` +
+      `${s.after ? `<span class="ctx"> ${esc(s.after)}</span>` : ""}<div class="foot"><span class="badge">${sim}</span>` +
+      (s.page ? `<button class="link" data-pdf="${esc(p.hash_id)}" data-page="${esc(s.page)}">PDF p. ${esc(s.page)}</button>` : "") +
+      `</div></div>`;
+  });
+  if (!(p.passages || []).length && where === "library") {
+    h += `<p class="note">Close by meaning (title and abstract); no matching sentence found yet.</p>`;
+  }
+  h += `<div class="foot">` +
+    (p.reference ? `<button class="link" data-copy="${esc(p.reference)}" title="${esc(p.reference)}">Copy reference</button>` : "") +
+    (where === "library" && !p.in_project ? `<button class="link" data-add-project="${esc(p.hash_id)}">Add to project</button>` : "") +
+    `</div></div>`;
+  return h;
+}
+
+/** HTML of a /suggest-citations answer (project papers first, then the rest of the library). */
+export function renderSuggestions(data) {
+  let html = `<p class="note">Papers that could be cited for “${esc(data.claim)}”. Read the sentences: a paper on the
+    same topic is not always evidence for the claim.</p>`;
+  html += `<h3>In this project</h3>`;
+  html += (data.project || []).length ? data.project.map((p) => suggestedPaperHtml(p, "project")).join("")
+    : `<p class="note">No matching sentence in the project's papers.</p>`;
+  if (data.library) {
+    html += `<h3>Elsewhere in your library</h3>`;
+    html += data.library.length ? data.library.map((p) => suggestedPaperHtml(p, "library")).join("")
+      : `<p class="note">Nothing close in the rest of the library.</p>`;
+  }
+  if ((data.not_indexed || []).length) {
+    html += `<p class="note">${data.not_indexed.length} paper(s) are matched by shared words until their sentences are indexed.</p>`;
+  }
+  html += `<div class="online-box"><button id="btn-online" title="Sends this sentence (without citation markers) to OpenAlex, Semantic Scholar and arXiv">Search the web</button>
+    <p class="hint">Sends the sentence to OpenAlex, Semantic Scholar and arXiv. Do not use it for text that must stay confidential.</p>
+    <div id="online-results"></div></div>`;
+  return html;
+}
+
+/** HTML of a /suggest-citations/online answer; ``candidates`` receives the raw results (for "Add to library"). */
+export function renderOnline(data, candidates) {
+  const res = data.results || [];
+  const slow = (data.slow || []).length
+    ? `<p class="note">No answer in time from ${esc(data.slow.join(", "))} (busy or rate-limited); try again later.</p>` : "";
+  if (!res.length) return `<p class="note">Nothing found online.</p>` + slow;
+  return slow + res.map((c) => {
+    candidates.push(c.candidate || c);
+    const i = candidates.length - 1;
+    const meta = [c.authors, c.year, c.venue].filter(Boolean).join(", ");
+    const link = c.doi ? `https://doi.org/${c.doi}` : c.url;
+    return `<div class="paper"><div class="title">${c.in_library ? '<span class="cited">in library</span> ' : ""}${esc(c.title)}` +
+      `${meta ? ` <span class="meta">(${esc(meta)})</span>` : ""}</div>` +
+      (c.abstract ? `<details><summary>Abstract</summary><p class="passage">${esc(c.abstract)}</p></details>` : "") +
+      `<div class="foot">${c.citation_count != null ? `<span class="badge">cited ${esc(c.citation_count)}×</span>` : ""}` +
+      `<button class="link" data-copy="${esc(c.reference)}" title="${esc(c.reference)}">Copy reference</button>` +
+      (link && /^https:\/\//.test(link) ? `<button class="link" data-open="${esc(link)}">Open</button>` : "") +
+      (c.in_library && c.hash_id ? `<button class="link" data-add-project="${esc(c.hash_id)}">Add to project</button>`
+        : c.downloadable ? `<button class="link" data-fetch="${i}" title="Downloads the open-access PDF into your library">Add to library</button>` : "") +
+      `</div></div>`;
+  }).join("");
+}

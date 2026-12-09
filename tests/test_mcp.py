@@ -344,3 +344,24 @@ def test_word_count_tool_from_text_and_project_draft(lib):
     assert not err and out["words"] == 23 and out["percent"] is None
     assert app.calls[-1][1] == "/api/projects/My%20paper/draft"
     assert call(s, "word_count", text=doc, start_sentence="", end_sentence="x")[0] is True
+
+
+def test_find_citation_tool_stays_local_unless_online(lib):
+    app = FakeApp()
+    local = {"claim": "Reefs store carbon.", "not_indexed": ["x"],
+             "project": [{"hash_id": "h1", "title": "Reef carbon", "authors": "Doe", "year": "2020", "in_project": True,
+                          "reference": "Doe J (2020) Reef carbon.", "passages": [{"text": "Reefs store carbon.", "page": 3,
+                                                                                  "similarity": 0.8}] * 3}],
+             "library": []}
+    online = {"results": [{"title": "Web paper", "reference": "Roe R (2021) Web paper.", "abstract": "a" * 1000}]}
+    app.post = lambda path, body: (app.calls.append(("POST", path, body)), online if path.endswith("/online") else local)[1]
+    s = McpServer("full", lib, app=app)
+    err, text = call(s, "find_citation", project="My paper", text="Reefs store carbon.12")
+    out = json.loads(text)
+    assert not err and len(app.calls) == 1 and app.calls[0][1] == "/api/projects/My%20paper/suggest-citations"
+    assert out["project"][0]["reference"].startswith("Doe J") and len(out["project"][0]["sentences"]) == 2
+    assert "online" not in out and "shared words" in out["note"]
+    err, text = call(s, "find_citation", project="My paper", text="Reefs store carbon.", online=True)
+    out = json.loads(text)
+    assert app.calls[-1][1].endswith("/suggest-citations/online") and len(out["online"][0]["abstract"]) == 400
+    assert call(s, "find_citation", text=" ")[0] is True
