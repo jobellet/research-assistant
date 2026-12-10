@@ -1,6 +1,8 @@
 import { DEFAULT_SERVER, VERDICT, api, countBetween, docIdFromUrl, docMobilePathFromUrl, esc, htmlToText,
   looksLikeDocHtml, normalizeServer, renderAudit, renderEvidence, renderOnline, renderSuggestions, ringSvg, splitSentences }
   from "./lib.js";
+import { paragraphs, pickBody, planCitation, toRequests } from "./docs_edit.js";
+import { batchUpdate, forgetGoogleToken, getDocument, googleToken, redirectUri } from "./google.js";
 
 const $ = (id) => document.getElementById(id);
 const st = { server: DEFAULT_SERVER, token: "", project: "", groups: [], groupsProject: "", seq: 0,
@@ -25,7 +27,10 @@ async function activeTab() {
 
 // ------------------------------------------------------------------ settings and projects
 async function loadSettings() {
-  const s = await chrome.storage.local.get(["server", "token", "docProjects", "lastProject"]);
+  const s = await chrome.storage.local.get(["server", "token", "docProjects", "lastProject", "googleClientId"]);
+  st.googleClientId = s.googleClientId || "";
+  $("gclient").value = st.googleClientId;
+  try { $("redirect-uri").textContent = redirectUri(); } catch (e) { /* no identity API */ }
   st.server = s.server || DEFAULT_SERVER;
   st.token = s.token || "";
   st.docProjects = s.docProjects || {};
@@ -39,7 +44,10 @@ async function saveSettings() {
     st.server = normalizeServer($("server").value);
   } catch (e) { status(e.message, true); return; }
   st.token = $("password").value;
-  await chrome.storage.local.set({ server: st.server, token: st.token });
+  const gid = $("gclient").value.trim();
+  if (gid !== st.googleClientId) await forgetGoogleToken();
+  st.googleClientId = gid;
+  await chrome.storage.local.set({ server: st.server, token: st.token, googleClientId: gid });
   $("settings").hidden = true;
   $("btn-settings").setAttribute("aria-expanded", "false");
   await loadProjects();
@@ -146,11 +154,13 @@ function noProjectMessage() {
 }
 
 async function checkClaim(text, tabId = null) {
+  st.selection = text || "";
   text = (text || "").replace(/\s+/g, " ").trim();
   if (!text) { status("Nothing selected.", true); return; }
   if (!st.project) { status(noProjectMessage(), true); return; }
   if (text.length > 5000) { status("Select a shorter passage (at most 5000 characters).", true); return; }
   const seq = ++st.seq;
+  st.findProject = st.project;
   clearInterval(st.auditTimer);
   $("results-head").hidden = false;
   $("results-title").textContent = "Matching sentences";
@@ -235,6 +245,7 @@ async function judge() {
 
 // ------------------------------------------------------------------ find a citation
 async function findCitation(text) {
+  st.selection = text || "";
   text = (text || "").replace(/\s+/g, " ").trim();
   if (!text) { status("Nothing selected.", true); return; }
   if (!st.project) { status(noProjectMessage(), true); return; }
@@ -286,6 +297,75 @@ async function findSelection() {
     await usePending({ ...(r || {}), tabId: tab.id, action: "find" });
   } catch (e) {
     status(String((e && e.message) || e), true);
+  }
+}
+
+
+// ------------------------------------------------------------------ cite here (edits the Doc)
+function docTabId(url) {
+  try { return new URL(url).searchParams.get("tab") || null; } catch (e) { return null; }
+}
+
+async function readAndPlan(token, docId, tabUrl, paper) {
+  const doc = await getDocument(token, docId);
+  const { body, tabId } = pickBody(doc, docTabId(tabUrl));
+  const plan = planCitation(paragraphs(body), st.selection, paper);
+  return { doc, tabId, plan };
+}
+
+async function citeHere(btn) {
+  const tab = await activeTab();
+  const docId = docIdFromUrl(tab && tab.url);
+  if (!docId) { status("Open the Google Doc in this tab.", true); return; }
+  if (!st.selection) { status("Select the sentence in the Doc and check it first.", true); return; }
+  const project = st.findProject || st.project;
+  const hash = btn.dataset.cite;
+  const box = document.getElementById("cite-preview") || document.createElement("div");
+  box.id = "cite-preview";
+  box.className = "cite-preview";
+  $("results").prepend(box);
+  box.innerHTML = `<p class="note">Preparing the citation of “${esc(btn.dataset.title)}”…</p>`;
+  box.scrollIntoView({ block: "nearest" });
+  try {
+    const ref = await call(`/api/projects/${encodeURIComponent(project)}/cite`, {
+      method: "POST", body: { hash_id: hash, dry_run: true } });
+    const paper = { doi: ref.doi || btn.dataset.doi, title: ref.title || btn.dataset.title, reference: ref.reference };
+    const token = await googleToken(st.googleClientId);
+    let { doc, tabId, plan } = await readAndPlan(token, docId, tab.url, paper);
+    const what = plan.isNew
+      ? `New reference <strong>${plan.number}</strong>; ${plan.renumbered} later citation(s) and ${plan.refsShifted} reference(s) renumbered.`
+      : `Already reference <strong>${plan.number}</strong> of the list; nothing is renumbered.`;
+    box.innerHTML = `<h3>Cite here</h3><p class="note">After “…${esc(plan.after.slice(-50))}” insert <strong>${esc(plan.label)}</strong>.
+      ${what}</p>${plan.isNew ? `<p class="ref">${esc(plan.number)}. ${esc(ref.reference)}</p>` : ""}
+      <p class="hint">The paper is also added to the project “${esc(project)}” and its sentences are indexed.
+      To undo: Docs › File › Version history.</p>
+      <div class="row gap"><button class="primary" id="cite-apply">Insert</button><button id="cite-cancel">Cancel</button></div>`;
+    await new Promise((resolve) => {
+      box.querySelector("#cite-cancel").onclick = () => { box.remove(); resolve(); };
+      box.querySelector("#cite-apply").onclick = async (ev) => {
+        ev.target.disabled = true;
+        ev.target.textContent = "Inserting…";
+        try {
+          try {
+            await batchUpdate(token, docId, toRequests(plan, tabId), doc.revisionId);
+          } catch (e) {
+            if (e.status !== 400) throw e;
+            ({ doc, tabId, plan } = await readAndPlan(token, docId, tab.url, paper));   // the Doc changed: plan again
+            await batchUpdate(token, docId, toRequests(plan, tabId), doc.revisionId);
+          }
+          const added = await call(`/api/projects/${encodeURIComponent(project)}/cite`, { method: "POST", body: { hash_id: hash } });
+          box.innerHTML = `<p class="note">✓ Inserted <strong>${esc(plan.label)}</strong>` +
+            (plan.isNew ? ` and reference ${esc(plan.number)}${plan.renumbered ? `; ${plan.renumbered} citation(s) renumbered` : ""}` : "") +
+            `. ${added.status === "added" ? "Added to the project; its sentences are being indexed." : "Already in the project."}</p>`;
+          st.docCache = { key: null, text: null, at: 0 };
+        } catch (e) {
+          box.innerHTML = `<p class="note bad">${esc(e.message)}</p>`;
+        }
+        resolve();
+      };
+    });
+  } catch (e) {
+    box.innerHTML = `<p class="note bad">${esc(e.message)}</p>`;
   }
 }
 
@@ -350,6 +430,8 @@ $("results").addEventListener("click", async (e) => {
     const label = b.dataset.label || (b.dataset.label = b.textContent);
     try { await navigator.clipboard.writeText(b.dataset.copy); b.textContent = "Copied!"; } catch (err) { status("Copy failed.", true); }
     setTimeout(() => { b.textContent = label; }, 1200);
+  } else if (b.dataset.cite) {
+    await citeHere(b);
   } else if (b.id === "btn-online") {
     await findOnline(b);
   } else if (b.dataset.open) {

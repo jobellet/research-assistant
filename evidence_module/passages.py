@@ -13,8 +13,11 @@ its full 768 dimensions with its retrieval prompts, which is finer than the
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import math
 import re
+from collections import Counter
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Sequence
 
@@ -434,12 +437,22 @@ def passage_index_is_current(paper_dir: Path, model_id: Optional[str] = None) ->
 
 
 def _rank(query_vecs: List[np.ndarray], weights: List[float], q_text: str, sentences, vecs,
-          per_paper: int, context: int) -> List[Dict]:
-    """Best ``per_paper`` sentences: weighted cosine to the query vectors + shared-word bonus."""
+          per_paper: int, context: int, clause_vecs: Optional[np.ndarray] = None,
+          all_scores: Optional[List[float]] = None) -> List[Dict]:
+    """Best ``per_paper`` sentences: weighted cosine to the query vectors + shared-word bonus.
+
+    With ``clause_vecs`` (one vector per clause of a long claim) the sentences are ordered by
+    the mean of the whole-claim similarity and the best clause similarity, so a sentence that
+    states the claim's main point ranks above one that only echoes its framing. ``score`` and
+    ``similarity`` keep the whole-claim scale (used by thresholds of the audit).
+    ``all_scores`` receives the ordering score of every sentence (for the paper ranking)."""
     vecs = vecs.astype(np.float32)
     sims = sum(w * (vecs @ q) for q, w in zip(query_vecs, weights)) / sum(weights)
+    order_sims = sims
+    if clause_vecs is not None and len(clause_vecs) > 1:
+        order_sims = 0.5 * sims + 0.5 * (vecs @ clause_vecs.T).max(axis=1)
     q_terms, q_nums = _terms(q_text), _numbers(q_text)
-    scores = []
+    scores, keys = [], []
     for i, s in enumerate(sentences):
         bonus = 0.0
         if q_terms:
@@ -447,7 +460,10 @@ def _rank(query_vecs: List[np.ndarray], weights: List[float], q_text: str, sente
         if q_nums and q_nums & _numbers(s["t"]):
             bonus += 0.03
         scores.append(float(sims[i]) + bonus)
-    order = np.argsort(scores)[::-1]
+        keys.append(float(order_sims[i]) + bonus)
+    if all_scores is not None:
+        all_scores.extend(keys)
+    order = np.argsort(keys)[::-1]
     picked: List[int] = []
     for i in order:
         if any(abs(int(i) - j) <= context for j in picked):
@@ -464,6 +480,89 @@ def _rank(query_vecs: List[np.ndarray], weights: List[float], q_text: str, sente
         "before": " ".join(sentences[j]["t"] for j in range(max(0, i - context), i)),
         "after": " ".join(sentences[j]["t"] for j in range(i + 1, min(len(sentences), i + 1 + context))),
     } for i in picked]
+
+
+_CLAUSE_SPLIT = re.compile(r"[,;:]\s+|\s+(?:which|whereas|while|but|and thus|thus)\s+")
+
+
+def claim_clauses(text: str) -> List[str]:
+    """Clauses of a claim of at least four words ('Just like X, Y is Z' -> ['Y is Z'])."""
+    parts = [x.strip() for x in _CLAUSE_SPLIT.split(text or "") if len(x.split()) >= 4]
+    return parts if len(parts) > 1 else []
+
+
+def _tokens(text: str) -> List[str]:
+    return [w for w in re.findall(r"[a-z][a-z\-]{2,}", text.lower()) if w not in _STOP]
+
+
+def _bm25_best(q_tokens: List[str], papers_sentences: Dict[str, List[List[str]]]) -> Dict[str, float]:
+    """Best BM25 score of a sentence of each paper (rare shared words count most)."""
+    n = sum(len(v) for v in papers_sentences.values())
+    if not n or not q_tokens:
+        return {h: 0.0 for h in papers_sentences}
+    df: Counter = Counter()
+    for sents in papers_sentences.values():
+        for toks in sents:
+            df.update(set(toks))
+    avg = sum(len(t) for v in papers_sentences.values() for t in v) / n or 1.0
+    idf = {w: math.log(1 + (n - df[w] + 0.5) / (df[w] + 0.5)) for w in set(q_tokens)}
+    out = {}
+    for h, sents in papers_sentences.items():
+        best = 0.0
+        for toks in sents:
+            if not toks:
+                continue
+            c = Counter(toks)
+            s = sum(idf[w] * c[w] * 2.2 / (c[w] + 1.2 * (0.25 + 0.75 * len(toks) / avg)) for w in idf if w in c)
+            best = max(best, s)
+        out[h] = best
+    return out
+
+
+_TOKEN_CACHE: Dict[str, tuple] = {}
+
+
+def _sentence_tokens(paper_dir: Path, sentences) -> List[List[str]]:
+    key = str(paper_dir)
+    if key in _TOKEN_CACHE and _TOKEN_CACHE[key][0] == len(sentences):
+        return _TOKEN_CACHE[key][1]
+    toks = [_tokens(s["t"]) for s in sentences]
+    _TOKEN_CACHE[key] = (len(sentences), toks)
+    return toks
+
+
+def paper_vector(paper_dir: Path, encoder: Encoder) -> Optional[np.ndarray]:
+    """Embedding of a paper's title and abstract (cached next to its sentence index)."""
+    paper_dir = Path(paper_dir)
+    try:
+        meta = json.loads((paper_dir / "metadata.json").read_text())
+    except (OSError, ValueError):
+        return None
+    text = (str(meta.get("title") or "") + ". " + str(meta.get("summary") or meta.get("abstract") or ""))[:2000]
+    if len(text) < 10:
+        return None
+    stamp = f"{getattr(encoder, 'model_id', '?')}|{hashlib.sha1(text.encode('utf-8')).hexdigest()}"
+    cache_v, cache_m = paper_dir / "paper_vec.npy", paper_dir / "paper_vec.json"
+    try:
+        if json.loads(cache_m.read_text()).get("stamp") == stamp:
+            return np.load(cache_v)
+    except (OSError, ValueError):
+        pass
+    vec = encoder([text], "document")[0].astype(np.float32)
+    try:
+        np.save(cache_v, vec)
+        cache_m.write_text(json.dumps({"stamp": stamp}))
+    except OSError:
+        pass
+    return vec
+
+
+def _z(values: Dict[str, float]) -> Dict[str, float]:
+    if len(values) < 3:
+        return {k: 0.0 for k in values}
+    a = np.array(list(values.values()), dtype=np.float64)
+    m, s = a.mean(), a.std()
+    return {k: (v - m) / s if s > 1e-9 else 0.0 for k, v in values.items()}
 
 
 def find_evidence(claim: str, papers: Sequence[Dict], encoder: Encoder, library_dir: Path,
@@ -493,8 +592,20 @@ def find_evidence(claim: str, papers: Sequence[Dict], encoder: Encoder, library_
             missing.append(hid)
         indexes[hid] = (meta, vecs)
 
+    paper_vecs = {}
+    for paper in papers:
+        if indexes[paper["hash_id"]][0] is not None:
+            try:
+                v = paper_vector(Path(library_dir) / paper["hash_id"], encoder)
+            except Exception:
+                v = None
+            if v is not None and v.shape[0] == qvecs.shape[1]:
+                paper_vecs[paper["hash_id"]] = v
+
     def run(q_text, q_list, weights):
-        results = []
+        clauses = claim_clauses(q_text)
+        clause_vecs = encoder(clauses, "query").astype(np.float32) if clauses else None
+        results, strength, tokens = [], {}, {}
         for paper in papers:
             meta, vecs = indexes[paper["hash_id"]]
             if meta is None:
@@ -502,12 +613,28 @@ def find_evidence(claim: str, papers: Sequence[Dict], encoder: Encoder, library_
                 if fallback is not None:
                     results.append({**_paper_info(paper), **fallback})
                 continue
-            passages = _rank(q_list, weights, q_text, meta["sentences"], vecs, per_paper, context) \
-                if meta["sentences"] else []
+            keys: List[float] = []
+            passages = _rank(q_list, weights, q_text, meta["sentences"], vecs, per_paper, context,
+                             clause_vecs=clause_vecs, all_scores=keys) if meta["sentences"] else []
+            top3 = sorted(keys, reverse=True)[:3]
+            # a paper that makes the point in several sentences beats one lucky sentence
+            strength[paper["hash_id"]] = 0.5 * top3[0] + 0.5 * float(np.mean(top3)) if top3 else 0.0
+            tokens[paper["hash_id"]] = _sentence_tokens(Path(library_dir) / paper["hash_id"], meta["sentences"])
             results.append({**_paper_info(paper), "best_score": passages[0]["score"] if passages else 0.0,
                             "passages": passages, "method": "semantic"})
+        # Paper ranking: sentence strength, plus the title/abstract and the rare words it shares
+        # with the claim (each standardised across the candidate papers).
+        q_vec = q_list[0]
+        about = {h: float(v @ q_vec) for h, v in paper_vecs.items() if h in strength}
+        lexical = _bm25_best(_tokens(q_text), tokens)
+        zs, za, zl = _z(strength), _z(about), _z(lexical)
+        for r in results:
+            h = r["hash_id"]
+            if r.get("method") == "semantic":
+                r["rank_score"] = round(zs.get(h, 0.0) + 0.4 * za.get(h, 0.0) + 0.3 * zl.get(h, 0.0), 4) \
+                    if len(strength) >= 3 else r["best_score"]
         # word-match scores are on another scale than cosine scores: rank them after
-        results.sort(key=lambda r: (r.get("method") != "words", r["best_score"]), reverse=True)
+        results.sort(key=lambda r: (r.get("method") != "words", r.get("rank_score", r["best_score"])), reverse=True)
         top = sorted(({**p, "hash_id": r["hash_id"], "title": r.get("title", ""),
                        "method": r.get("method")} for r in results for p in r["passages"]),
                      key=lambda p: (p["method"] != "words", p["score"]), reverse=True)[:top_k]

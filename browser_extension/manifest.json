@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Research Assistant: check citations",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "Check the claims and citations of a Google Doc (or any page) against the papers of a project of your local research-assistant server, and keep parts of the Doc within a word limit.",
   "action": {
     "default_title": "Research Assistant: check citations"
@@ -20,12 +20,14 @@
     "activeTab",
     "contextMenus",
     "clipboardRead",
-    "clipboardWrite"
+    "clipboardWrite",
+    "identity"
   ],
   "host_permissions": [
     "http://127.0.0.1/*",
     "http://localhost/*",
-    "https://docs.google.com/*"
+    "https://docs.google.com/*",
+    "https://docs.googleapis.com/*"
   ],
   "commands": {
     "check-selection": {
@@ -47,5 +49,6 @@
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",
     "128": "icons/icon128.png"
-  }
+  },
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwg3CReSSTqMrB56OdqpjgU/RzAGksL5GmbXSF5HvsZKvA6bSzRkVT+18gD/LK/2Jwnw8vm85VnwEcCMjI28kamR/gF+YMKO9iOQS7mXDsFGXiSi+t9JgMTMJOtW2G7wrSqUuDivZcUNMpHpLLO0md/3Mte5INKS+IH2IreakikvBT4RXJzhbci42yivCu4xD6nM+HXBdZ2PM0Yt1niau+qCXxUq0QBRLpAis79mdcgnDHhlhmz+xbnO2F1qkdAfMkkLancpkUcv5V03DX9xHe3bBTb7ZgtrD6XWzH47tOlIe6BYcc8b8ZsVYIlvGsdJVShX9rJEopDeNvIF/4YWv2QIDAQAB"
 }

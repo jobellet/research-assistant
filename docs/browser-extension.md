@@ -60,6 +60,46 @@ takes a few minutes; one audit per project runs at a time. The result lists DOI 
 project, references never cited, the evidence for each citation and possibly
 missing citations. The report is also saved in the project (`citation_audit.json`).
 
+## Cite here: insert a citation in the Doc
+
+Every paper in the results (matching sentences, *Find a citation*) has **Cite here**. With the sentence still
+the one you selected, it:
+
+1. finds the sentence in the Doc and the place just after its final punctuation;
+2. if the paper is already in the Doc's numbered reference list (matched by DOI or title), inserts its number as
+   a superscript there, merged with a citation already at that place (`17` + `15,16` → `15–17`);
+3. if the paper is new, gives it the number that follows the citations before the sentence, inserts its
+   reference entry (Cell style, from Crossref) at that place in the list, and renumbers every later citation
+   and reference entry (typed `12. ` numbers or an auto-numbered list);
+4. adds the paper to the project (BibTeX, reference list) and indexes its sentences; the project's graph is
+   rebuilt the next time it is shown.
+
+You see a preview first (number, renumbering, the new entry) and confirm with **Insert**. If the Doc changed
+meanwhile, the edit is planned again on the new version. To undo: Docs › File › Version history. Superscript
+numbers that follow a digit (`10³`) are never treated as citations.
+
+### One-time setup (about 10 minutes)
+
+The extension edits the Doc through Google's Docs API with your Google account; it needs an OAuth client
+of your own (free):
+
+1. Open <https://console.cloud.google.com/>, signed in with the Google account that owns or edits your Docs,
+   and create a project (for example *research-assistant-docs*).
+2. *APIs & Services › Library*: search **Google Docs API** and click **Enable**.
+3. *Google Auth Platform* (or *OAuth consent screen*): **Get started**; app name *Research Assistant*, your
+   email as support and contact email; audience **External**; then under *Audience › Test users* add your
+   Google account. (In *Testing* mode only test users can sign in, which is what you want.)
+4. *Clients* › **Create client**: application type **Web application**; under *Authorized redirect URIs* add
+   the address shown in the extension's ⚙ Settings, which is
+   `https://lipphjhjiklgblnnfgneklicocidjcak.chromiumapp.org/` for this extension (its ID is fixed by the `key`
+   in `manifest.json`). **Create**, and copy the **Client ID**.
+5. In the extension's ⚙ Settings paste it into *Google OAuth client ID* and click **Save and connect**. The first
+   **Cite here** opens Google's sign-in window ("Google hasn't verified this app": *Continue*, since it is your
+   own app) and asks to let the app see and edit your Google Docs.
+
+The access token stays in this browser's session storage and goes only to Google; the research-assistant server
+never sees it.
+
 ## Find a citation for a sentence
 
 For a sentence that has no citation yet (or a "[ref]" placeholder): select it and click **Find a citation**,

@@ -93,8 +93,8 @@ export function renderEvidence(data, groups) {
     const papers = (part.papers || []).filter((p) => p.passages && p.passages.length);
     if (!papers.length) html += `<p class="note">No matching sentence in the project's papers.</p>`;
     const cited = papers.filter((p) => p.cited);
-    // the papers come best first: show the cited ones and the 3 best others
-    const others = papers.filter((p) => !p.cited).slice(0, 3);
+    // the papers come best first: show the cited ones and the 5 best others
+    const others = papers.filter((p) => !p.cited).slice(0, 5);
     const paperHtml = (p) => {
       let h = `<div class="paper"><div class="title">${p.cited ? '<span class="cited">cited</span> ' : ""}${esc(p.title || p.hash_id)}` +
         `${p.authors || p.year ? ` <span class="meta">(${esc([p.authors, p.year].filter(Boolean).join(", "))})</span>` : ""}</div>`;
@@ -102,7 +102,7 @@ export function renderEvidence(data, groups) {
         groups[g].passages.push({ hash_id: p.hash_id, title: p.title || "", text: s.text, before: s.before || "", after: s.after || "" });
         h += passageHtml(p, s, g, groups[g].passages.length - 1);
       });
-      return h + "</div>";
+      return h + citeButton(p) + "</div>";
     };
     cited.forEach((p) => { html += paperHtml(p); });
     if (others.length) {
@@ -324,6 +324,14 @@ export function ringSvg(percent, over, size = 56) {
     `<text x="50%" y="50%" dominant-baseline="central" text-anchor="middle">${esc(label)}</text></svg>`;
 }
 
+/** 'Cite here': insert this paper's citation at the end of the selected sentence in the Doc. */
+function citeButton(p, inline = false) {
+  if (!p.hash_id) return "";
+  const b = `<button class="link cite" data-cite="${esc(p.hash_id)}" data-title="${esc(p.title || "")}" data-doi="${esc(p.doi || "")}"` +
+    ` title="Insert the citation at the end of the selected sentence, add the reference to the Doc's list (renumbering if needed) and to the project">Cite here</button>`;
+  return inline ? b : `<div class="foot">${b}</div>`;
+}
+
 // ------------------------------------------------------------------ find a citation
 function suggestedPaperHtml(p, where) {
   const meta = [p.authors, p.year].filter(Boolean).join(", ");
@@ -339,7 +347,7 @@ function suggestedPaperHtml(p, where) {
   if (!(p.passages || []).length && where === "library") {
     h += `<p class="note">Close by meaning (title and abstract); no matching sentence found yet.</p>`;
   }
-  h += `<div class="foot">` +
+  h += `<div class="foot">` + citeButton(p, true) +
     (p.reference ? `<button class="link" data-copy="${esc(p.reference)}" title="${esc(p.reference)}">Copy reference</button>` : "") +
     (where === "library" && !p.in_project ? `<button class="link" data-add-project="${esc(p.hash_id)}">Add to project</button>` : "") +
     `</div></div>`;

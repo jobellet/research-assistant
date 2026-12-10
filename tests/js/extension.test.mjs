@@ -49,11 +49,11 @@ test("api reports server errors, wrong passwords and unreachable servers", async
 
 const passage = (text, sim) => ({ text, page: 3, similarity: sim, before: "<b>ctx</b>", after: "" });
 
-test("evidence rendering: escaped, cited first, at most 3 other papers, groups for the AI check", () => {
+test("evidence rendering: escaped, cited first, at most 5 other papers, groups for the AI check", () => {
   const papers = [
     { hash_id: "a", title: "<img src=x onerror=alert(1)>", authors: "Smith", year: "2001", cited: false, passages: [passage("one", 0.7)] },
     { hash_id: "b", title: "Cited paper", authors: "Jones", year: "1999", cited: true, passages: [passage("two", 0.5)] },
-    ...["c", "d", "e", "f"].map((h) => ({ hash_id: h, title: h, cited: false, passages: [passage(h, 0.4)] })),
+    ...["c", "d", "e", "f", "g", "h"].map((h) => ({ hash_id: h, title: h, cited: false, passages: [passage(h, 0.4)] })),
   ];
   const data = { claim: "x", parts: [{ claim: "feature alpha", cites: "12", papers,
     unresolved: [{ label: "13", reference: "Okafor (1992) <script>" }] }], not_indexed: ["z"] };
@@ -62,7 +62,7 @@ test("evidence rendering: escaped, cited first, at most 3 other papers, groups f
   assert.ok(!html.includes("<img") && html.includes("&lt;img") && !html.includes("<script>") && !html.includes("<b>ctx"));
   assert.ok(html.indexOf("Cited paper") < html.indexOf("&lt;img"));
   assert.equal(groups.length, 1);
-  assert.equal(groups[0].passages.length, 4);                   // 1 cited + 3 others
+  assert.equal(groups[0].passages.length, 6);                   // 1 cited + 5 others (of 7)
   assert.equal(groups[0].passages[0].hash_id, "b");
   assert.match(html, /Reference 13 is not among/);
   assert.match(html, /still being indexed/);
@@ -169,4 +169,12 @@ test("find a citation: project and library results, web search only on click, sa
   assert.doesNotMatch(online, /javascript:/);
   assert.deepEqual(cands[0], { doi: "10.5555/w" });
   assert.match(renderOnline({ results: [] }, []), /Nothing found/);
+});
+
+test("Cite here buttons on matching papers and suggestions", async () => {
+  const { renderEvidence, renderSuggestions } = await import("../../browser_extension/lib.js");
+  const ev = renderEvidence({ claim: "c", parts: [], papers: [{ hash_id: "h1", title: "T <1>", passages: [{ text: "s", similarity: 0.7 }] }] }, []);
+  assert.match(ev, /data-cite="h1" data-title="T &lt;1&gt;"/);
+  const sg = renderSuggestions({ claim: "c", project: [{ hash_id: "h2", title: "P", doi: "10.1/x", passages: [] }], library: [] });
+  assert.match(sg, /data-cite="h2"[^>]*data-doi="10\.1\/x"/);
 });

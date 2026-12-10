@@ -22,6 +22,10 @@
     <label class="label" for="password">Password (SERVER_PASSWORD)</label>
     <input id="password" type="password" autocomplete="off" />
     <p class="hint">Stored only in this browser. The extension talks only to the server on this computer.</p>
+    <label class="label" for="gclient">Google OAuth client ID (for “Cite here”)</label>
+    <input id="gclient" type="text" placeholder="1234-abc.apps.googleusercontent.com" autocomplete="off" />
+    <p class="hint">Lets the extension edit your Doc with your Google account (Docs API). Setup: docs/browser-extension.md,
+      “Cite here”. Redirect URI to register: <code id="redirect-uri"></code></p>
     <div class="row gap">
       <button id="btn-save" class="primary">Save and connect</button>
     </div>

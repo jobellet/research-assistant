@@ -71,3 +71,7 @@ kbd { border: 1px solid var(--line); border-radius: 3px; padding: 0 3px; font-si
 .online-box { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 8px; }
 h3 + .paper, h3 + .note { margin-top: 4px; }
 #results h3 { margin-top: 12px; }
+.cite-preview { border: 1px solid var(--accent); border-radius: 8px; padding: 8px; margin: 0 0 10px; }
+.cite-preview .ref { margin: 6px 0; color: var(--text); }
+button.cite { border-color: var(--accent); }
+code { font-size: 11px; overflow-wrap: anywhere; }

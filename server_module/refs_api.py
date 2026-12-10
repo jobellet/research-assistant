@@ -423,7 +423,8 @@ def _mark_cited(block: Dict, cited: List[str]):
     """Put the cited papers first and flag them."""
     for p in block["papers"]:
         p["cited"] = p["hash_id"] in cited
-    block["papers"].sort(key=lambda p: (not p["cited"], -p["best_score"]))
+    block["papers"].sort(key=lambda p: (not p["cited"], p.get("method") == "words",
+                                        -p.get("rank_score", p["best_score"])))
     for t in block.get("top", []):
         t["cited"] = t["hash_id"] in cited
 
@@ -718,3 +719,30 @@ def suggest_citations_online(name: str, req: OnlineSuggestRequest):
         return online_suggestions(req.text, search, limit=max(1, min(req.limit, 20)))
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
+
+
+# ---------------------------------------------------------------------------
+# Cite a paper in the manuscript: add it to the project (BibTeX, reference list, sentence
+# index) and return its reference-list entry. The Google Doc itself is edited by the browser
+# extension with your Google account (Docs API); the server never sees your Google token.
+# ---------------------------------------------------------------------------
+class CiteRequest(BaseModel):
+    hash_id: str
+    style: str = "cell"
+    dry_run: bool = False          # only the reference entry (for the preview); nothing is added
+
+
+@router.post("/api/projects/{name}/cite")
+def cite_paper(name: str, req: CiteRequest):
+    from project_module.reference_style import cell_reference, crossref_record
+    h = _valid_hash(req.hash_id)
+    _refs(name)
+    added = {"status": "preview"} if req.dry_run else add_paper(name, PaperRequest(hash_id=h))   # BibTeX + project list + indexing
+    try:
+        meta = json.loads((_ctx["library_dir"] / h / "metadata.json").read_text())
+    except (OSError, ValueError):
+        meta = {}
+    rec = crossref_record(meta.get("doi", "")) if meta.get("doi") else None
+    reference = cell_reference(rec) if rec else cell_reference(meta)
+    return {**added, "hash_id": h, "reference": reference, "doi": meta.get("doi", ""),
+            "title": meta.get("title", ""), "source": "crossref" if rec else "library"}
