@@ -1,7 +1,7 @@
 import { DEFAULT_SERVER, VERDICT, api, countBetween, docIdFromUrl, docMobilePathFromUrl, esc, htmlToText,
   looksLikeDocHtml, normalizeServer, renderAudit, renderEvidence, renderOnline, renderSuggestions, ringSvg, splitSentences }
   from "./lib.js";
-import { paragraphs, pickBody, planCitation, toRequests } from "./docs_edit.js";
+import { paragraphs, pickBody, planCitation, planRenumber, toRequests } from "./docs_edit.js";
 import { batchUpdate, forgetGoogleToken, getDocument, googleToken, redirectUri } from "./google.js";
 
 const $ = (id) => document.getElementById(id);
@@ -332,9 +332,10 @@ async function citeHere(btn) {
     const paper = { doi: ref.doi || btn.dataset.doi, title: ref.title || btn.dataset.title, reference: ref.reference };
     const token = await googleToken(st.googleClientId);
     let { doc, tabId, plan } = await readAndPlan(token, docId, tab.url, paper);
-    const what = plan.isNew
-      ? `New reference <strong>${plan.number}</strong>; ${plan.renumbered} later citation(s) and ${plan.refsShifted} reference(s) renumbered.`
-      : `Already reference <strong>${plan.number}</strong> of the list; nothing is renumbered.`;
+    const moves = plan.renumbered || plan.refsShifted
+      ? `${plan.renumbered} other citation(s) and ${plan.refsShifted} reference(s) renumbered (order of first appearance).`
+      : "Nothing else is renumbered.";
+    const what = (plan.isNew ? `New reference <strong>${plan.number}</strong>. ` : `Reference <strong>${plan.number}</strong> of the list. `) + moves;
     box.innerHTML = `<h3>Cite here</h3><p class="note">After “…${esc(plan.after.slice(-50))}” insert <strong>${esc(plan.label)}</strong>.
       ${what}</p>${plan.isNew ? `<p class="ref">${esc(plan.number)}. ${esc(ref.reference)}</p>` : ""}
       <p class="hint">The paper is also added to the project “${esc(project)}” and its sentences are indexed.
@@ -355,7 +356,8 @@ async function citeHere(btn) {
           }
           const added = await call(`/api/projects/${encodeURIComponent(project)}/cite`, { method: "POST", body: { hash_id: hash } });
           box.innerHTML = `<p class="note">✓ Inserted <strong>${esc(plan.label)}</strong>` +
-            (plan.isNew ? ` and reference ${esc(plan.number)}${plan.renumbered ? `; ${plan.renumbered} citation(s) renumbered` : ""}` : "") +
+            (plan.isNew ? ` and reference ${esc(plan.number)}` : "") +
+            (plan.renumbered || plan.refsShifted ? `; ${plan.renumbered} citation(s) and ${plan.refsShifted} reference(s) renumbered` : "") +
             `. ${added.status === "added" ? "Added to the project; its sentences are being indexed." : "Already in the project."}</p>`;
           st.docCache = { key: null, text: null, at: 0 };
         } catch (e) {
@@ -366,6 +368,46 @@ async function citeHere(btn) {
     });
   } catch (e) {
     box.innerHTML = `<p class="note bad">${esc(e.message)}</p>`;
+  }
+}
+
+async function renumberDoc() {
+  const tab = await activeTab();
+  const docId = docIdFromUrl(tab && tab.url);
+  if (!docId) { status("Open the Google Doc in this tab.", true); return; }
+  try {
+    status("Reading the Doc…");
+    const token = await googleToken(st.googleClientId);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const doc = await getDocument(token, docId);
+      const { body, tabId } = pickBody(doc, docTabId(tab.url));
+      const plan = planRenumber(paragraphs(body));
+      const uncited = plan.uncited.length ? ` Never cited: reference(s) ${plan.uncited.join(", ")} (left at the end).` : "";
+      if (!plan.edits.length) { status("The citations are already numbered in order of first appearance." + uncited); return; }
+      if (attempt === 0) {
+        const btn = $("btn-renumber");
+        if (!btn.dataset.armed) {
+          btn.dataset.armed = "1";
+          btn.textContent = "Confirm renumbering";
+          setTimeout(() => { delete btn.dataset.armed; btn.textContent = "Renumber citations"; }, 15000);
+          status(`${plan.renumbered} citation(s) and ${plan.refsShifted} reference(s) would be renumbered.${uncited} Click “Confirm renumbering” to edit the Doc.`);
+          return;
+        }
+        delete btn.dataset.armed;
+        btn.textContent = "Renumber citations";
+      }
+      try {
+        await batchUpdate(token, docId, toRequests(plan, tabId), doc.revisionId);
+      } catch (e) {
+        if (e.status === 400 && attempt === 0) continue;       // the Doc changed meanwhile: read it again
+        throw e;
+      }
+      st.docCache = { key: null, text: null, at: 0 };
+      status(`✓ ${plan.renumbered} citation(s) and ${plan.refsShifted} reference(s) renumbered.${uncited} To undo: File › Version history.`);
+      return;
+    }
+  } catch (e) {
+    status(e.message, true);
   }
 }
 
@@ -623,6 +665,7 @@ async function refreshDocHint() {
   const tab = await activeTab();
   $("docs-hint").hidden = !docIdFromUrl(tab && tab.url);
   $("btn-audit").disabled = !docIdFromUrl(tab && tab.url);
+  $("btn-renumber").disabled = !docIdFromUrl(tab && tab.url);
 }
 
 $("btn-settings").addEventListener("click", () => {
@@ -633,6 +676,7 @@ $("btn-settings").addEventListener("click", () => {
 $("btn-save").addEventListener("click", saveSettings);
 $("project").addEventListener("change", chooseProject);
 $("btn-selection").addEventListener("click", checkSelection);
+$("btn-renumber").addEventListener("click", renumberDoc);
 $("btn-clipboard").addEventListener("click", checkClipboard);
 $("btn-find").addEventListener("click", findSelection);
 $("btn-check").addEventListener("click", () => checkClaim($("claim").value));

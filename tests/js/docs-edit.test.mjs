@@ -2,7 +2,7 @@
 // documents shaped like the Docs API's documents.get answer.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { compressLabel, expandLabel, paragraphs, pickBody, planCitation, toRequests }
+import { compressLabel, expandLabel, paragraphs, pickBody, planCitation, planRenumber, toRequests }
   from "../../browser_extension/docs_edit.js";
 
 /** A Docs-API-like body from paragraphs given as arrays of [text, superscript?] runs. */
@@ -122,4 +122,45 @@ test("tabs: the URL's tab is edited and requests carry its id", () => {
   const plan = planCitation(paragraphs(body), "Corals grow slowly near the surface.", NEW);
   const reqs = toRequests(plan, tabId);
   assert.ok(reqs.every((r) => JSON.stringify(r).includes('"tabId":"t.1"')));
+});
+
+test("a paper of the list cited earlier than before: everything is renumbered and the list reordered", () => {
+  // 'Storms...' cites 3 before 1,2 would make the order 3,1,2: citing ref 4 in the first sentence
+  const doc = makeDoc(DOC);
+  const plan = planCitation(paragraphs(doc.body), "Reefs store carbon.", { doi: "10.5555/d", title: "Frozen lakes", reference: "x" });
+  // order of first appearance: 1,2,4 (first sentence), 3, -> old 4 becomes 3, old 3 becomes 4
+  assert.equal(plan.number, 3);
+  assert.equal(plan.isNew, false);
+  const out = apply(doc, plan);
+  assert.match(out, /Reefs store carbon\.1–3 Storms move sand in winter\.4 Corals/);
+  assert.match(out, /Lakes freeze in winter\.2,3\n/);
+  assert.match(out, /1\. Lee[^\n]*\n2\. Roe[^\n]*\n3\. Poe[^\n]*\n4\. Moe[^\n]*\n?$/);
+  assert.equal(plan.refsShifted, 2);
+});
+
+test("a space before the period: the citation goes after the period", () => {
+  const doc = makeDoc([DOC[0], [["Corals grow in the same direction as the reef ."], [" Next sentence here."]], ...DOC.slice(3)]);
+  const plan = planCitation(paragraphs(doc.body), "Corals grow in the same direction as the reef", NEW);
+  assert.match(apply(doc, plan), /as the reef \.1 Next sentence/);
+});
+
+test("planRenumber puts the numbers in order of first appearance and keeps the run styles", () => {
+  const doc = makeDoc([DOC[0], [["A first claim."], ["2", true], [" A second claim."], ["1", true]], "References",
+    [["1. Lee, A. (2001). Reef carbon. "], ["Oceans", false], [" 1, 1–2."]],
+    "2. Roe, B. (2002). Winter lakes. Lakes 2, 3–4.",
+    "3. Uncited, C. (2003). Never cited. Sand 3, 5–6."]);
+  // make 'Oceans' italic
+  const el = doc.body.content[3].paragraph.elements[1];
+  el.textRun.textStyle = { italic: true };
+  const plan = planRenumber(paragraphs(doc.body));
+  const out = apply(doc, plan);
+  assert.match(out, /A first claim\.1 A second claim\.2\n/);
+  assert.match(out, /1\. Roe[^\n]*\n2\. Lee[^\n]*\n3\. Uncited/);
+  assert.deepEqual(plan.uncited, [3]);
+  const reqs = toRequests(plan, null);
+  const italic = reqs.find((r) => r.updateTextStyle && r.updateTextStyle.textStyle.italic);
+  const t = out.slice(italic.updateTextStyle.range.startIndex - 1, italic.updateTextStyle.range.endIndex - 1);
+  assert.equal(t, "Oceans");
+  // already in order: nothing to do
+  assert.equal(planRenumber(paragraphs(makeDoc(DOC).body)).edits.length, 0);
 });

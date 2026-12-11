@@ -65,18 +65,23 @@ missing citations. The report is also saved in the project (`citation_audit.json
 Every paper in the results (matching sentences, *Find a citation*) has **Cite here**. With the sentence still
 the one you selected, it:
 
-1. finds the sentence in the Doc and the place just after its final punctuation;
-2. if the paper is already in the Doc's numbered reference list (matched by DOI or title), inserts its number as
-   a superscript there, merged with a citation already at that place (`17` + `15,16` → `15–17`);
-3. if the paper is new, gives it the number that follows the citations before the sentence, inserts its
-   reference entry (Cell style, from Crossref) at that place in the list, and renumbers every later citation
-   and reference entry (typed `12. ` numbers or an auto-numbered list);
-4. adds the paper to the project (BibTeX, reference list) and indexes its sentences; the project's graph is
+1. finds the sentence in the Doc and the place just after its final punctuation (also when the selection
+   stops before the period, or a space precedes it);
+2. puts the citation there as a superscript, merged with a citation already at that place;
+3. if the paper is not in the Doc's numbered reference list yet (matched by DOI or title), adds its entry
+   (Cell style, from Crossref);
+4. renumbers every citation in order of first appearance and reorders the reference list to match (typed
+   `12. ` numbers or an auto-numbered list; each entry keeps its formatting; references never cited stay at
+   the end);
+5. adds the paper to the project (BibTeX, reference list) and indexes its sentences; the project's graph is
    rebuilt the next time it is shown.
 
 You see a preview first (number, renumbering, the new entry) and confirm with **Insert**. If the Doc changed
 meanwhile, the edit is planned again on the new version. To undo: Docs › File › Version history. Superscript
 numbers that follow a digit (`10³`) are never treated as citations.
+
+**Renumber citations** (next to *Audit all citations*) does step 4 alone, for the whole Doc, for example after
+you moved paragraphs around or typed citations by hand.
 
 ### One-time setup (about 10 minutes)
 

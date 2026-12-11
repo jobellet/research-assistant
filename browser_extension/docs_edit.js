@@ -4,10 +4,11 @@
 // The manuscript uses numbered citations in order of first appearance: superscript numbers
 // ('12', '4,5,8–10') in the text and a numbered list under a 'References' heading (typed
 // numbers '12. ' or an auto-numbered list). Citing a paper:
-// - already in the list: its number is added after the sentence (merged with a citation that is
-//   already there);
-// - new: it gets the number that follows the citations before the sentence; every later citation
-//   and reference number goes up by one, and its entry is inserted at that place in the list.
+// - the citation is put after the sentence's final punctuation (merged with a citation already there);
+// - a paper not in the list gets an entry;
+// - then every citation and the reference list are renumbered in order of first appearance (the
+//   list is reordered to match; references never cited keep their order at the end).
+// The same renumbering is available alone (planRenumber).
 
 const DASH = "–";
 
@@ -61,7 +62,7 @@ export function paragraphs(body) {
       const runs = (el.paragraph.elements || []).filter((e) => e.textRun).map((e) => ({
         start: e.startIndex, end: e.endIndex, text: e.textRun.content,
         sup: (e.textRun.textStyle || {}).baselineOffset === "SUPERSCRIPT",
-        link: !!((e.textRun.textStyle || {}).link),
+        link: !!((e.textRun.textStyle || {}).link), ts: e.textRun.textStyle || {},
       }));
       out.push({ start: el.startIndex, end: el.endIndex, runs, text: runs.map((r) => r.text).join(""),
         bullet: !!el.paragraph.bullet, style: (el.paragraph.paragraphStyle || {}).namedStyleType || "" });
@@ -200,10 +201,98 @@ function refMatches(entry, paper) {
   return words.length > 20 && t.replace(/[^a-z0-9 ]+/g, " ").replace(/\s+/g, " ").includes(words);
 }
 
+const NUM_PREFIX = /^\s*\d+\.\s+/;
+
+/** Old number -> new number, in order of first appearance of the citations (then uncited references). */
+function orderMap(cites, refs) {
+  const map = new Map();
+  let next = 1;
+  for (const c of cites) for (const n of c.nums) if (!map.has(n)) map.set(n, next++);
+  for (const e of refs.entries) if (!map.has(e.number)) map.set(e.number, next++);
+  return map;
+}
+
+/** The text style of a run as an updateTextStyle request needs it (no link unless asked). */
+function plainStyle(ts) {
+  const { link, ...rest } = ts || {};
+  return { ...rest, baselineOffset: "NONE" };
+}
+
+/**
+ * The edit that rewrites the reference list from the first entry whose place changes:
+ * entries in their new order with their new numbers, keeping each run's text style.
+ */
+function listEdit(refs, map, extra) {
+  const items = refs.entries.map((e) => ({ e, n: map.get(e.number) }));
+  if (extra) items.push({ extra, n: map.get(extra.number) });
+  const sorted = [...items].sort((a, b) => a.n - b.n);
+  // first entry whose place or typed number changes
+  let k = 0;
+  while (k < refs.entries.length && sorted[k].e === refs.entries[k]
+         && (refs.auto || map.get(refs.entries[k].number) === refs.entries[k].number)) k++;
+  if (k === sorted.length) return null;                   // nothing changes
+  const tail = sorted.slice(k);
+  const base = plainStyle((refs.entries[0].para.runs[0] || {}).ts);
+  // blank lines between the entries are kept
+  const gaps = refs.entries.slice(1).map((e, i) => e.para.start !== refs.entries[i].para.end);
+  const sep = gaps.length && gaps.every(Boolean) ? "\n\n" : "\n";
+  let text = "";
+  const styles = [];
+  const links = [];
+  tail.forEach((it, i) => {
+    if (i) text += sep;
+    const prefix = refs.auto ? "" : `${it.n}. `;
+    if (it.extra) {
+      styles.push({ s: text.length, e: text.length + prefix.length + it.extra.reference.length, ts: base });
+      text += prefix + it.extra.reference;
+      const url = (it.extra.reference.match(/https:\/\/doi\.org\/\S+$/) || [""])[0];
+      if (url) links.push({ s: text.length - url.length, e: text.length, url });
+      return;
+    }
+    const p = it.e.para;
+    const raw = p.text.replace(/\n$/, "");
+    const cut = refs.auto ? 0 : (raw.match(NUM_PREFIX) || [""])[0].length;
+    if (prefix) { styles.push({ s: text.length, e: text.length + prefix.length, ts: base }); text += prefix; }
+    for (const r of p.runs) {
+      const a = Math.max(r.start, p.start + cut), b = Math.min(r.end, p.end - 1);
+      if (b <= a) continue;
+      const piece = r.text.slice(a - r.start, b - r.start);
+      styles.push({ s: text.length, e: text.length + piece.length, ts: r.ts, full: true });
+      text += piece;
+    }
+  });
+  const last = refs.entries[refs.entries.length - 1];
+  if (k === refs.entries.length) {                       // only a new entry at the end: append it
+    const at = last.para.end - 1;
+    return { start: at, end: at, text: sep + text, list: true, styles: styles.map((x) => ({ ...x, s: x.s + sep.length, e: x.e + sep.length })),
+      links: links.map((x) => ({ ...x, s: x.s + sep.length, e: x.e + sep.length })), moved: 0 };
+  }
+  const moved = tail.filter((it) => it.e && map.get(it.e.number) !== it.e.number).length;
+  return { start: refs.entries[k].para.start, end: last.para.end - 1, text, list: true, styles, links, moved };
+}
+
+/** Edits for the citations (new labels) and the reference list, in descending document order. */
+function renumberEdits(cites, refs, extra) {
+  const map = orderMap(cites, refs);
+  const edits = [];
+  let changed = 0;
+  for (const c of cites) {
+    const label = compressLabel(c.nums.map((n) => map.get(n)));
+    if (c.target || label !== c.label) {
+      edits.push({ start: c.start, end: c.end, text: label, sup: true });
+      if (!c.target) changed++;
+    }
+  }
+  const list = listEdit(refs, map, extra);
+  if (list) edits.push(list);
+  edits.sort((a, b) => b.start - a.start);
+  return { map, edits, changed, moved: list ? list.moved : 0 };
+}
+
 /**
  * Edits (descending document order) that cite ``paper`` ({doi, title, reference}) at the end of
- * ``selection``. Returns {number, isNew, edits, renumbered, after} or throws with a message.
- * Each edit: {start, end, text, sup?, link?} (replace document range [start, end) by text).
+ * ``selection`` and renumber everything in order of first appearance.
+ * Returns {number, isNew, edits, renumbered, refsShifted, after, label} or throws with a message.
  */
 export function planCitation(paras, selection, paper) {
   const refs = referenceList(paras);
@@ -212,54 +301,41 @@ export function planCitation(paras, selection, paper) {
   let at = locateSentenceEnd(paras, cites, refs, selection);
   const full = paras.map((p) => p.runs).flat();
   const charAt = (i) => { const r = full.find((x) => i >= x.start && i < x.end); return r ? r.text[i - r.start] : ""; };
-  while (/[.,;:!?)\]”"’']/.test(charAt(at)) && !cites.some((c) => c.start === at)) at++;   // after the punctuation
+  const isCite = (i) => cites.some((c) => c.start === i);
+  // 'the reef .' (selection without its period, a space before it): go past the space too
+  let j = at;
+  while (charAt(j) === " " && !isCite(j)) j++;
+  if (j > at && /[.;:!?]/.test(charAt(j))) at = j;
+  while (/[.,;:!?)\]”"’']/.test(charAt(at)) && !isCite(at)) at++;              // after the punctuation
   const existing = cites.find((c) => c.start === at || (c.start <= at && at <= c.end));
 
   const found = refs.entries.find((e) => refMatches(e, paper));
-  let number, isNew = !found, shift = (n) => n;
-  if (found) {
-    number = found.number;
-  } else {
-    const before = cites.filter((c) => c.end <= at || c === existing).flatMap((c) => c.nums);
-    number = (before.length ? Math.max(...before) : 0) + 1;
-    shift = (n) => (n >= number ? n + 1 : n);
-  }
-  const edits = [];
-  if (isNew) {
-    for (const c of cites) {
-      if (c === existing) continue;
-      const nums = c.nums.map(shift);
-      if (nums.some((n, i) => n !== c.nums[i])) edits.push({ start: c.start, end: c.end, text: compressLabel(nums), sup: true });
-    }
-    if (!refs.auto) {
-      for (const e of refs.entries) {
-        if (e.number >= number) edits.push({ start: e.numStart, end: e.numEnd, text: String(e.number + 1) });
-      }
-    }
-    const entryText = (refs.auto ? "" : `${number}. `) + paper.reference;
-    const next = refs.entries.find((e) => e.number >= number);
-    const doiUrl = (paper.reference.match(/https:\/\/doi\.org\/\S+$/) || [""])[0];
-    if (next) {
-      // inserted at the start of the entry that moves down: takes that paragraph's style
-      edits.push({ start: next.para.start, end: next.para.start, text: entryText + "\n", entry: true, doiUrl });
-    } else {
-      const last = refs.entries[refs.entries.length - 1];
-      edits.push({ start: last.para.end - 1, end: last.para.end - 1, text: "\n" + entryText, entry: true, doiUrl });
-    }
-  }
+  const old = found ? found.number : Math.max(...refs.entries.map((e) => e.number), ...cites.flatMap((c) => c.nums)) + 1;
+  const extra = found ? null : { number: old, reference: paper.reference };
+  let all;
   if (existing) {
-    const nums = existing.nums.map(shift).concat(number);
-    edits.push({ start: existing.start, end: existing.end, text: compressLabel(nums), sup: true });
+    all = cites.map((c) => (c === existing ? { ...c, nums: [...c.nums, old].sort((a, b) => a - b), target: true } : c));
   } else {
-    edits.push({ start: at, end: at, text: String(number), sup: true });
+    all = [...cites, { start: at, end: at, label: "", nums: [old], target: true }].sort((a, b) => a.start - b.start);
   }
-  // descending order; at the same index the old entry's number is changed before the new entry is put in front of it
-  edits.sort((a, b) => b.start - a.start || (a.entry ? 1 : 0) - (b.entry ? 1 : 0));
-  const renumbered = isNew ? cites.filter((c) => c !== existing && c.nums.some((n) => n >= number)).length : 0;
+  const { map, edits, changed, moved } = renumberEdits(all, refs, extra);
+  const target = all.find((c) => c.target);
   const ctx = full.filter((r) => r.start < at).map((r) => r.text).join("").slice(-60).replace(/\s+/g, " ");
-  return { number, isNew, edits, renumbered, refsShifted: isNew ? refs.entries.filter((e) => e.number >= number).length : 0,
-    after: ctx, label: existing ? compressLabel(existing.nums.map(shift).concat(number)) : String(number) };
+  return { number: map.get(old), isNew: !found, edits, renumbered: changed, refsShifted: moved, after: ctx,
+    label: compressLabel(target.nums.map((n) => map.get(n))) };
 }
+
+/** Edits that renumber all citations and reorder the reference list in order of first appearance. */
+export function planRenumber(paras) {
+  const refs = referenceList(paras);
+  if (!refs || !refs.entries.length) throw new Error("No numbered reference list under a 'References' heading was found.");
+  const cites = citationRuns(paras, refs);
+  const { edits, changed, moved } = renumberEdits(cites, refs, null);
+  const uncited = refs.entries.filter((e) => !cites.some((c) => c.nums.includes(e.number))).map((e) => e.number);
+  return { edits, renumbered: changed, refsShifted: moved, uncited };
+}
+
+const STYLE_FIELDS = "bold,italic,underline,strikethrough,smallCaps,backgroundColor,foregroundColor,fontSize,weightedFontFamily,baselineOffset,link";
 
 /** Docs API batchUpdate requests for the plan's edits (already in descending order). */
 export function toRequests(plan, tabId) {
@@ -272,12 +348,14 @@ export function toRequests(plan, tabId) {
     const s = e.start, t = e.start + e.text.length;
     if (e.sup) {
       reqs.push({ updateTextStyle: { range: range(s, t), textStyle: { baselineOffset: "SUPERSCRIPT" }, fields: "baselineOffset" } });
-    } else if (e.entry) {
-      // plain text (no inherited superscript or link), then the DOI as a link
-      reqs.push({ updateTextStyle: { range: range(s, t), textStyle: { baselineOffset: "NONE" }, fields: "baselineOffset,link" } });
-      if (e.doiUrl) {
-        const i = e.text.lastIndexOf(e.doiUrl);
-        reqs.push({ updateTextStyle: { range: range(s + i, s + i + e.doiUrl.length), textStyle: { link: { url: e.doiUrl } }, fields: "link" } });
+    } else if (e.list) {
+      // each piece gets back its own style (fields absent from it are reset), then the new DOI links
+      for (const x of e.styles) {
+        if (x.e <= x.s) continue;
+        reqs.push({ updateTextStyle: { range: range(s + x.s, s + x.e), textStyle: x.ts, fields: STYLE_FIELDS } });
+      }
+      for (const x of e.links) {
+        reqs.push({ updateTextStyle: { range: range(s + x.s, s + x.e), textStyle: { link: { url: x.url } }, fields: "link" } });
       }
     } else {
       reqs.push({ updateTextStyle: { range: range(s, t), textStyle: { baselineOffset: "NONE" }, fields: "baselineOffset" } });
