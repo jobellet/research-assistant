@@ -197,6 +197,7 @@ refs_api.configure(
     related_to_text=lambda text, sources=("openalex", "semantic_scholar", "crossref"), limit=10:
         discovery.related_to_text(text, sources=sources, limit=limit, library_dir=LIBRARY_DIR,
                                   bow_index=_load_bow_index()),
+    list_projects=lambda: sorted(d.name for d in PROJECTS_DIR.iterdir() if (d / "project.json").exists()),
 )
 app.include_router(refs_api.router)
 
@@ -238,6 +239,7 @@ def startup_event():
             on_library_changed=_on_library_changed,
         )
         logger.info("Processor initialized.")
+        refs_api.start_auto_sync()       # linked Zotero collections are synced when they change
     except Exception as e:
         logger.error(f"Failed to initialize processor: {e}")
 

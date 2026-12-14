@@ -41,10 +41,11 @@ _ctx: Dict[str, Callable] = {}
 
 def configure(*, project_path: Callable[[str], Path], get_searcher: Callable, library_dir: Path,
               on_library_changed: Callable[[], None], add_citation: Callable[[str, str], Optional[str]],
-              related_to_text: Optional[Callable[..., Dict]] = None):
+              related_to_text: Optional[Callable[..., Dict]] = None,
+              list_projects: Optional[Callable[[], List[str]]] = None):
     _ctx.update(project_path=project_path, get_searcher=get_searcher, library_dir=Path(library_dir),
                 on_library_changed=on_library_changed, add_citation=add_citation,
-                related_to_text=related_to_text)
+                related_to_text=related_to_text, list_projects=list_projects)
 
 
 # ---------------------------------------------------------------------------
@@ -187,6 +188,79 @@ def _start_job(name: str, target: Callable[[Callable], Dict], label: str,
 
     threading.Thread(target=run, daemon=True, name=f"{label}-{name}").start()
     return _job_state(name)
+
+
+# ---------------------------------------------------------------------------
+# Automatic sync: a paper added to (or removed from) a linked Zotero collection
+# reaches the project within a few minutes, without clicking "Sync".
+# ---------------------------------------------------------------------------
+_auto_seen: Dict[str, tuple] = {}
+_auto_started = False
+
+
+def _collection_signature(reader, link: Dict) -> tuple:
+    """The collection's items that have a PDF on disk, with the PDF's size and date."""
+    out = []
+    for item in reader.collection_items(link["collection_key"], link.get("include_subcollections", False)):
+        pdf = reader.pdf_of(item)
+        if pdf:
+            try:
+                st = pdf.stat()
+                out.append((item["key"], st.st_size, int(st.st_mtime)))
+            except OSError:
+                pass
+    return tuple(sorted(out))
+
+
+def auto_sync_once() -> List[str]:
+    """Start a sync for every Zotero-linked project whose collection changed; returns their names.
+
+    At the first look after the server starts, a project is synced when the collection has
+    items with a PDF that the project lacks, or the project has Zotero papers no longer in the
+    collection; afterwards whenever the collection's items or PDFs change.
+    """
+    reader = get_reader()
+    lister = _ctx.get("list_projects")
+    if reader is None or not lister:
+        return []
+    started = []
+    for name in lister():
+        try:
+            data = _refs(name).load()
+            link = data.get("zotero")
+            if not link:
+                continue
+            sig = _collection_signature(reader, link)
+            seen = _auto_seen.get(name)
+            if seen is None:
+                have = {p.get("zotero_key") for p in data["papers"] if p.get("source") == "zotero"}
+                keys = {k for k, _, _ in sig}
+                changed = bool(keys - have) or bool(have - keys)
+            else:
+                changed = sig != seen
+            _auto_seen[name] = sig
+            if changed and not (_project_job(name) or {}).get("running"):
+                logger.info(f"[Zotero] Collection of project {name} changed: syncing")
+                _sync_job(name)
+                started.append(name)
+        except Exception as e:      # one project (or a locked Zotero database) must not stop the others
+            logger.warning(f"[Zotero] Automatic sync check failed for {name}: {e}")
+    return started
+
+
+def start_auto_sync(interval: float = 300.0) -> None:
+    """Check the linked Zotero collections every ``interval`` seconds (background thread)."""
+    global _auto_started
+    if _auto_started:
+        return
+    _auto_started = True
+
+    def loop():
+        time.sleep(30)               # let the server finish starting
+        while True:
+            auto_sync_once()
+            time.sleep(interval)
+    threading.Thread(target=loop, daemon=True, name="zotero-auto-sync").start()
 
 
 def _sync_job(project: str):

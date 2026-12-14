@@ -45,6 +45,11 @@ paper of the collection it:
 Papers without a PDF in Zotero are listed in the sidebar ("without PDF"). Attach
 the PDF in Zotero and sync again.
 
+**Automatic sync.** While the server runs, it looks at every linked collection
+every 5 minutes (and once just after it starts) and syncs the project when papers
+were added or removed or a PDF changed. A paper you drop into the Zotero
+collection is therefore in the project a few minutes later, then indexed.
+
 **Indexing time.** Indexing the sentences takes about 1 to 5 minutes per paper on a
 laptop processor, once per paper. Until a paper is indexed, its matches are
 word matches only (marked "word match").

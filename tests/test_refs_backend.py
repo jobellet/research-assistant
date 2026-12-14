@@ -375,3 +375,43 @@ def test_library_change_drops_project_graph_caches(tmp_path, monkeypatch):
     main._on_library_changed()
     assert not list(projects.glob("*/graph_cache.json"))
     assert (projects / "one" / "draft.tex").exists()
+
+
+# ---------------------------------------------------------------------------
+# Automatic Zotero sync
+# ---------------------------------------------------------------------------
+def test_auto_sync_starts_only_when_the_collection_changes(api_ctx, monkeypatch, tmp_path):
+    refs_api = api_ctx[0]
+    from project_module.refs import ProjectRefs
+    proj = tmp_path / "projects" / "paper"
+    proj.mkdir(parents=True, exist_ok=True)
+    refs = ProjectRefs(proj)
+    data = refs.load()
+    data["zotero"] = {"collection_key": "C1"}
+    data["papers"] = [{"hash_id": "h1", "zotero_key": "K1", "source": "zotero", "title": "A"}]
+    refs.save(data)
+    pdf1, pdf2 = tmp_path / "a.pdf", tmp_path / "b.pdf"
+    pdf1.write_bytes(b"1")
+    pdf2.write_bytes(b"22")
+    items = [{"key": "K1", "pdf": pdf1}]
+
+    class Reader:
+        def collection_items(self, key, sub=False):
+            return list(items)
+
+        @staticmethod
+        def pdf_of(item):
+            return item["pdf"]
+    monkeypatch.setattr(refs_api, "get_reader", lambda: Reader())
+    refs_api._ctx["list_projects"] = lambda: ["paper"]
+    refs_api._auto_seen.clear()
+    started = []
+    monkeypatch.setattr(refs_api, "_sync_job", lambda name: started.append(name))
+    assert refs_api.auto_sync_once() == []            # the project already has K1
+    assert refs_api.auto_sync_once() == []            # nothing changed
+    items.append({"key": "K2", "pdf": pdf2})          # a paper added in Zotero
+    assert refs_api.auto_sync_once() == ["paper"]
+    assert refs_api.auto_sync_once() == []
+    refs_api._auto_seen.clear()                       # server restarted: K2 is not in the project yet
+    assert refs_api.auto_sync_once() == ["paper"]
+    assert started == ["paper", "paper"]
