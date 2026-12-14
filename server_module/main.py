@@ -434,6 +434,14 @@ def list_papers():
         papers.append(info)
     return papers
 
+def _name(a) -> str:
+    """An author or keyword as text ('Ada Lovelace'), also when stored as a record."""
+    if isinstance(a, dict):
+        return str(a.get("name") or " ".join(x for x in (a.get("given") or a.get("first"),
+                                                         a.get("family") or a.get("last")) if x) or "")
+    return str(a)
+
+
 def _library_entry(hash_dir: Path, meta: dict) -> dict:
     authors = meta.get("authors") or []
     keywords = meta.get("keywords") or []
@@ -441,11 +449,11 @@ def _library_entry(hash_dir: Path, meta: dict) -> dict:
         "hash_id": hash_dir.name,
         "metadata": {
             "title": meta.get("title", ""),
-            "authors": ", ".join(authors) if isinstance(authors, list) else str(authors),
+            "authors": ", ".join(_name(a) for a in authors) if isinstance(authors, list) else str(authors),
             "year": meta.get("year", ""),
             "journal": meta.get("journal", ""),
             "doi": meta.get("doi", ""),
-            "keywords": ", ".join(keywords) if isinstance(keywords, list) else str(keywords),
+            "keywords": ", ".join(_name(k) for k in keywords) if isinstance(keywords, list) else str(keywords),
             "pdf_filename": meta.get("pdf_filename", ""),
         },
         "files": [{"filename": f.name, "source": "local"} for f in sorted(hash_dir.glob("*.pdf"))],

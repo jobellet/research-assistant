@@ -96,13 +96,14 @@ export function renderEvidence(data, groups) {
     // the papers come best first: show the cited ones and the 5 best others
     const others = papers.filter((p) => !p.cited).slice(0, 5);
     const paperHtml = (p) => {
-      let h = `<div class="paper"><div class="title">${p.cited ? '<span class="cited">cited</span> ' : ""}${esc(p.title || p.hash_id)}` +
-        `${p.authors || p.year ? ` <span class="meta">(${esc([p.authors, p.year].filter(Boolean).join(", "))})</span>` : ""}</div>`;
+      let h = `<div class="paper"><details class="fold"><summary><span class="title">${p.cited ? '<span class="cited">cited</span> ' : ""}${esc(p.title || p.hash_id)}` +
+        `${p.authors || p.year ? ` <span class="meta">(${esc([p.authors, p.year].filter(Boolean).join(", "))})</span>` : ""}</span>` +
+        bestBadge(p.passages) + `</summary>`;
       p.passages.forEach((s) => {
         groups[g].passages.push({ hash_id: p.hash_id, title: p.title || "", text: s.text, before: s.before || "", after: s.after || "" });
         h += passageHtml(p, s, g, groups[g].passages.length - 1);
       });
-      return h + citeButton(p) + "</div>";
+      return h + "</details>" + citeButton(p) + "</div>";
     };
     cited.forEach((p) => { html += paperHtml(p); });
     if (others.length) {
@@ -333,10 +334,18 @@ function citeButton(p, inline = false) {
 }
 
 // ------------------------------------------------------------------ find a citation
+/** ' · 66%' for the best sentence of a paper (shown on the folded line). */
+function bestBadge(passages) {
+  const sims = (passages || []).map((s) => s.similarity).filter((x) => x != null);
+  if (sims.length) return ` <span class="badge">${Math.round(Math.max(...sims) * 100)}%</span>`;
+  return (passages || []).length ? ` <span class="badge">words</span>` : "";
+}
+
 function suggestedPaperHtml(p, where) {
   const meta = [p.authors, p.year].filter(Boolean).join(", ");
-  let h = `<div class="paper"><div class="title">${p.in_project ? '<span class="cited">in project</span> ' : ""}` +
-    `${esc(p.title || p.hash_id)}${meta ? ` <span class="meta">(${esc(meta)})</span>` : ""}</div>`;
+  const n = (p.passages || []).length;
+  let h = `<div class="paper"><details class="fold"><summary><span class="title">${p.in_project ? '<span class="cited">in project</span> ' : ""}` +
+    `${esc(p.title || p.hash_id)}${meta ? ` <span class="meta">(${esc(meta)})</span>` : ""}</span>${bestBadge(p.passages)}</summary>`;
   (p.passages || []).forEach((s) => {
     const sim = s.similarity != null ? `${Math.round(s.similarity * 100)}% similar` : "word match";
     h += `<div class="passage">${s.before ? `<span class="ctx">${esc(s.before)} </span>` : ""}<mark>${esc(s.text)}</mark>` +
@@ -344,13 +353,60 @@ function suggestedPaperHtml(p, where) {
       (s.page ? `<button class="link" data-pdf="${esc(p.hash_id)}" data-page="${esc(s.page)}">PDF p. ${esc(s.page)}</button>` : "") +
       `</div></div>`;
   });
-  if (!(p.passages || []).length && where === "library") {
-    h += `<p class="note">Close by meaning (title and abstract); no matching sentence found yet.</p>`;
+  if (!n) {
+    h += `<p class="note">${where === "library" ? "Close by meaning (title and abstract); no matching sentence found yet." : "No matching sentence."}</p>`;
   }
-  h += `<div class="foot">` + citeButton(p, true) +
+  h += `</details><div class="foot">` + citeButton(p, true) +
     (p.reference ? `<button class="link" data-copy="${esc(p.reference)}" title="${esc(p.reference)}">Copy reference</button>` : "") +
     (where === "library" && !p.in_project ? `<button class="link" data-add-project="${esc(p.hash_id)}">Add to project</button>` : "") +
     `</div></div>`;
+  return h;
+}
+
+// ------------------------------------------------------------------ pick a paper by its title
+function fold(s) {
+  return String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+}
+
+/** Library entries (GET /api/library) whose title, authors or year contain every word of ``query``. */
+export function filterPapers(papers, query) {
+  const words = fold(query).split(/[^a-z0-9]+/).filter(Boolean);
+  if (!words.length) return papers.slice();
+  return papers.filter((p) => {
+    const m = p.metadata || {};
+    const hay = fold(`${m.title} ${m.authors} ${m.year}`);
+    return words.every((w) => hay.includes(w));
+  });
+}
+
+function firstAuthor(authors) {
+  const a = String(authors || "").split(/,|;| and /)[0].trim();
+  const fam = a.split(/\s+/).pop() || "";
+  return fam && String(authors).split(/,|;| and /).length > 1 ? `${fam} et al.` : fam;
+}
+
+/** The list of papers to pick from: the project's papers, then (when filtering) the rest of the library. */
+export function renderPickList(project, library, query, max = 40) {
+  const inProject = new Set(project.map((p) => p.hash_id));
+  const row = (p, where) => {
+    const m = p.metadata || {};
+    const meta = [firstAuthor(m.authors), m.year].filter(Boolean).join(", ");
+    return `<li><span class="title">${esc(m.title || p.hash_id)}${meta ? ` <span class="meta">(${esc(meta)})</span>` : ""}</span>` +
+      citeButton({ hash_id: p.hash_id, title: m.title, doi: m.doi }, true) +
+      (where === "library" ? `<button class="link" data-add-project="${esc(p.hash_id)}">Add to project</button>` : "") + `</li>`;
+  };
+  const proj = filterPapers(project, query).sort((a, b) => fold(a.metadata.title).localeCompare(fold(b.metadata.title)));
+  let h = `<p class="pick-head">This project (${proj.length}${query ? ` of ${project.length}` : ""})</p>`;
+  h += proj.length ? `<ul class="pick">${proj.map((p) => row(p, "project")).join("")}</ul>` : `<p class="note">No paper of the project matches.</p>`;
+  if (fold(query).trim().length >= 3 && library) {
+    const lib = filterPapers(library.filter((p) => !inProject.has(p.hash_id)), query);
+    h += `<p class="pick-head">Rest of the library (${lib.length})</p>`;
+    h += lib.length ? `<ul class="pick">${lib.slice(0, max).map((p) => row(p, "library")).join("")}</ul>` +
+      (lib.length > max ? `<p class="note">${lib.length - max} more: type more words.</p>` : "")
+      : `<p class="note">Not in your library: try <em>Search the web</em> below, then <em>Add to library</em>.</p>`;
+  } else if (fold(query).trim().length < 3) {
+    h += `<p class="hint">Type at least 3 letters to search the rest of the library too.</p>`;
+  }
   return h;
 }
 
@@ -369,6 +425,9 @@ export function renderSuggestions(data) {
   if ((data.not_indexed || []).length) {
     html += `<p class="note">${data.not_indexed.length} paper(s) are matched by shared words until their sentences are indexed.</p>`;
   }
+  html += `<details class="pick-box" id="pick-box"><summary>Pick a paper by its title</summary>
+    <input id="pick-filter" type="search" placeholder="Filter: words of the title, an author, a year" autocomplete="off">
+    <div id="pick-list"><p class="note">Loading the project's papers…</p></div></details>`;
   html += `<div class="online-box"><button id="btn-online" title="Sends this sentence (without citation markers) to OpenAlex, Semantic Scholar and arXiv">Search the web</button>
     <p class="hint">Sends the sentence to OpenAlex, Semantic Scholar and arXiv. Do not use it for text that must stay confidential.</p>
     <div id="online-results"></div></div>`;

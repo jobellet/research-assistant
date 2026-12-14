@@ -110,11 +110,17 @@ never sees it.
 For a sentence that has no citation yet (or a "[ref]" placeholder): select it and click **Find a citation**,
 press <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd>, or right-click it and choose *Find a citation for this sentence*.
 
+Each paper is one line (title, authors, year, best similarity) with **Cite here**; click the ▸ triangle to see
+its matching sentences. The same folding applies to *Check selection*.
+
 1. **In this project**: the project's papers whose sentences match best, with the page in the PDF.
 2. **Elsewhere in your library**: the papers of your whole library closest by meaning, with their best
    sentences (shared-word matches until a paper's sentences are indexed). **Add to project** adds the paper to the
    project and its BibTeX file, and indexes its sentences.
-3. **Search the web** (only when you click it): OpenAlex, Semantic Scholar and Crossref. This sends the sentence,
+3. **Pick a paper by its title**: when the search misses the paper you have in mind, open this list of all
+   the project's papers (alphabetical) and filter it by words of the title, an author or a year; with 3 letters
+   or more it also searches the rest of your library. Each paper has **Cite here**.
+4. **Search the web** (only when you click it): OpenAlex, Semantic Scholar and Crossref. This sends the sentence,
    without its citation markers, to those services, so do not use it for text that must stay confidential. Sources
    that do not answer within 20 seconds (rate limits) are skipped and named. **Add to library** downloads an
    open-access PDF into your library.

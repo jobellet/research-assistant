@@ -178,3 +178,30 @@ test("Cite here buttons on matching papers and suggestions", async () => {
   const sg = renderSuggestions({ claim: "c", project: [{ hash_id: "h2", title: "P", doi: "10.1/x", passages: [] }], library: [] });
   assert.match(sg, /data-cite="h2"[^>]*data-doi="10\.1\/x"/);
 });
+
+test("pick a paper by its title: filter over title, authors and year; library only when typing", async () => {
+  const { filterPapers, renderPickList } = await import("../../browser_extension/lib.js");
+  const P = (h, title, authors, year) => ({ hash_id: h, metadata: { title, authors, year, doi: "" } });
+  const project = [P("a1", "Reef carbon budgets", "Grace Hopper, Ada Lovelace", "2020"), P("a2", "Winter lakes", "Émile Roe", "2002")];
+  const library = [...project, P("b1", "Sand and storms in winter", "C. Moe", "2003")];
+  assert.equal(filterPapers(project, "hopper 2020").length, 1);
+  assert.equal(filterPapers(project, "emile").length, 1);               // accents folded
+  assert.equal(filterPapers(project, "").length, 2);
+  let h = renderPickList(project, undefined, "");
+  assert.match(h, /This project \(2\)/);
+  assert.match(h, /data-cite="a1"/);
+  assert.match(h, /\(Hopper et al\., 2020\)/);
+  assert.match(h, /at least 3 letters/);
+  h = renderPickList(project, library, "winter");
+  assert.match(h, /This project \(1 of 2\)/);
+  assert.match(h, /Rest of the library \(1\)[\s\S]*data-cite="b1"[\s\S]*data-add-project="b1"/);
+  assert.match(renderPickList(project, library, "nothing like this"), /Not in your library/);
+});
+
+test("suggested papers are folded: title line visible, sentences behind the triangle", async () => {
+  const { renderSuggestions } = await import("../../browser_extension/lib.js");
+  const h = renderSuggestions({ claim: "c", project: [{ hash_id: "a1", title: "Reef carbon", passages: [{ text: "S1", similarity: 0.66 }] }], library: [] });
+  assert.match(h, /<details class="fold"><summary><span class="title">Reef carbon<\/span> <span class="badge">66%<\/span><\/summary>/);
+  assert.match(h, /<\/details><div class="foot"><button class="link cite" data-cite="a1"/);
+  assert.match(h, /id="pick-box"/);
+});

@@ -1,4 +1,4 @@
-import { DEFAULT_SERVER, VERDICT, api, countBetween, docIdFromUrl, docMobilePathFromUrl, esc, htmlToText,
+import { DEFAULT_SERVER, VERDICT, api, countBetween, renderPickList, docIdFromUrl, docMobilePathFromUrl, esc, htmlToText,
   looksLikeDocHtml, normalizeServer, renderAudit, renderEvidence, renderOnline, renderSuggestions, ringSvg, splitSentences }
   from "./lib.js";
 import { paragraphs, pickBody, planCitation, planRenumber, toRequests } from "./docs_edit.js";
@@ -264,6 +264,7 @@ async function findCitation(text) {
       method: "POST", body: { text, library: true } });
     if (seq !== st.seq) return;
     $("results").innerHTML = renderSuggestions(data);
+    st.pick = { project: null, library: undefined, loadingLib: false };
     status("");
   } catch (e) {
     if (seq === st.seq) $("results").innerHTML = `<p class="note bad">${esc(e.message)}</p>`;
@@ -452,6 +453,36 @@ async function auditDoc() {
     if (seq === st.seq) $("results").innerHTML = `<p class="note bad">${esc(e.message)}</p>`;
   }
 }
+
+// ------------------------------------------------------------------ pick a paper by its title
+async function pickRender() {
+  const list = $("pick-list");
+  if (!list || !st.pick) return;
+  const q = ($("pick-filter") || {}).value || "";
+  if (!st.pick.project) {
+    const r = await call(`/api/library?project=${encodeURIComponent(st.findProject || st.project)}`);
+    st.pick.project = r.papers || [];
+  }
+  if (q.trim().length >= 3 && st.pick.library === undefined && !st.pick.loadingLib) {
+    st.pick.loadingLib = true;
+    list.innerHTML = renderPickList(st.pick.project, undefined, q) + `<p class="note">Searching the library…</p>`;
+    try { st.pick.library = (await call("/api/library")).papers || []; } finally { st.pick.loadingLib = false; }
+  }
+  if ($("pick-list")) $("pick-list").innerHTML = renderPickList(st.pick.project, st.pick.library, q);
+}
+
+$("results").addEventListener("toggle", (e) => {
+  if (e.target.id === "pick-box" && e.target.open) {
+    pickRender().catch((err) => { $("pick-list").innerHTML = `<p class="note bad">${esc(err.message)}</p>`; });
+    setTimeout(() => $("pick-filter") && $("pick-filter").focus(), 0);
+  }
+}, true);
+let pickTimer = null;
+$("results").addEventListener("input", (e) => {
+  if (e.target.id !== "pick-filter") return;
+  clearTimeout(pickTimer);
+  pickTimer = setTimeout(() => pickRender().catch((err) => { $("pick-list").innerHTML = `<p class="note bad">${esc(err.message)}</p>`; }), 200);
+});
 
 // ------------------------------------------------------------------ result buttons
 $("results").addEventListener("click", async (e) => {
