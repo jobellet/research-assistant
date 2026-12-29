@@ -119,6 +119,15 @@ export function renderEvidence(data, groups) {
   return html;
 }
 
+/** 'Retracted (2010)' with a link to the notice; '' when there is nothing to report. */
+export function retractionHtml(r) {
+  if (!r) return "";
+  const year = String(r.date || "").slice(0, 4);
+  const text = `⚠ ${r.label || "Retracted"}${year ? ` (${year})` : ""}`;
+  return `<span class="retraction${r.kind === "concern" ? " concern" : ""}">${esc(text)}</span>` +
+    (r.doi ? ` <button class="link" data-open="https://doi.org/${esc(r.doi)}">Notice</button>` : "");
+}
+
 /** HTML summary of a citation-audit report. */
 export function renderAudit(report) {
   const s = report.summary || {};
@@ -128,6 +137,17 @@ export function renderAudit(report) {
   let html = `<section class="part"><h3>Audit${report.source && report.source !== "draft" ? ` of “${esc(report.source)}”` : ""}</h3>` +
     `<p class="note">${esc(s.citing_sentences)} citing sentences, ${esc(s.references)} references ` +
     `(${esc(s.references_in_project)} in the project).</p></section>`;
+  const retracted = refs.filter((r) => r.retraction);
+  if (retracted.length) {
+    html += `<section class="part"><h3>Retracted or questioned papers</h3>` + retracted.map((r) =>
+      `<div class="paper bad"><div class="title">Ref. ${esc(r.n)}: ${retractionHtml(r.retraction)}</div>` +
+      `<p class="ctx">${esc(String(r.reference).slice(0, 200))}</p></div>`).join("") + "</section>";
+  } else if (s.retracted) {
+    html += `<p class="note">No retraction found among the references checked in Crossref.</p>`;
+  }
+  if ((s.retraction_unchecked || []).length) {
+    html += `<p class="note">Retraction not checked (no DOI, or no answer for it): reference(s) ${esc(s.retraction_unchecked.join(", "))}.</p>`;
+  }
   const doiBad = refs.filter((r) => r.doi_check && ["not_found", "mismatch"].includes(r.doi_check.status) || r.doi_differs_from_library);
   if (doiBad.length) {
     html += `<section class="part"><h3>DOI problems</h3>` + doiBad.map((r) => {
@@ -341,11 +361,16 @@ function bestBadge(passages) {
   return (passages || []).length ? ` <span class="badge">words</span>` : "";
 }
 
+function retractionBadge(r) {
+  return `<span class="retraction${r.kind === "concern" ? " concern" : ""}">${esc(r.label || "Retracted")}</span>`;
+}
+
 function suggestedPaperHtml(p, where) {
   const meta = [p.authors, p.year].filter(Boolean).join(", ");
   const n = (p.passages || []).length;
   let h = `<div class="paper"><details class="fold"><summary><span class="title">${p.in_project ? '<span class="cited">in project</span> ' : ""}` +
-    `${esc(p.title || p.hash_id)}${meta ? ` <span class="meta">(${esc(meta)})</span>` : ""}</span>${bestBadge(p.passages)}</summary>`;
+    `${esc(p.title || p.hash_id)}${meta ? ` <span class="meta">(${esc(meta)})</span>` : ""}${p.retraction ? " " + retractionBadge(p.retraction) : ""}</span>${bestBadge(p.passages)}</summary>`;
+  if (p.retraction) h += `<p class="note">${retractionHtml(p.retraction)}</p>`;
   (p.passages || []).forEach((s) => {
     const sim = s.similarity != null ? `${Math.round(s.similarity * 100)}% similar` : "word match";
     h += `<div class="passage">${s.before ? `<span class="ctx">${esc(s.before)} </span>` : ""}<mark>${esc(s.text)}</mark>` +
@@ -428,19 +453,23 @@ export function renderSuggestions(data) {
   html += `<details class="pick-box" id="pick-box"><summary>Pick a paper by its title</summary>
     <input id="pick-filter" type="search" placeholder="Filter: words of the title, an author, a year" autocomplete="off">
     <div id="pick-list"><p class="note">Loading the project's papers…</p></div></details>`;
-  html += `<div class="online-box"><button id="btn-online" title="Sends this sentence (without citation markers) to OpenAlex, Semantic Scholar and arXiv">Search the web</button>
-    <p class="hint">Sends the sentence to OpenAlex, Semantic Scholar and arXiv. Do not use it for text that must stay confidential.</p>
+  html += `<div class="online-box"><button id="btn-online" title="Sends this sentence (without citation markers) to OpenAlex, Semantic Scholar and Crossref">Search the web</button>
+    <p class="hint">Sends the sentence to OpenAlex, Semantic Scholar and Crossref. Do not use it for text that must stay confidential.</p>
     <div id="online-results"></div></div>`;
   return html;
 }
+
+const SOURCE_NAMES = { openalex: "OpenAlex", semantic_scholar: "Semantic Scholar", crossref: "Crossref", arxiv: "arXiv" };
 
 /** HTML of a /suggest-citations/online answer; ``candidates`` receives the raw results (for "Add to library"). */
 export function renderOnline(data, candidates) {
   const res = data.results || [];
   const slow = (data.slow || []).length
     ? `<p class="note">No answer in time from ${esc(data.slow.join(", "))} (busy or rate-limited); try again later.</p>` : "";
-  if (!res.length) return `<p class="note">Nothing found online.</p>` + slow;
-  return slow + res.map((c) => {
+  const failed = Object.entries(data.failed || {}).map(([k, why]) =>
+    `<p class="note bad">Not searched: ${esc(SOURCE_NAMES[k] || k)} (${esc(why)}).</p>`).join("");
+  if (!res.length) return `<p class="note">Nothing found online.</p>` + failed + slow;
+  return failed + slow + res.map((c) => {
     candidates.push(c.candidate || c);
     const i = candidates.length - 1;
     const meta = [c.authors, c.year, c.venue].filter(Boolean).join(", ");

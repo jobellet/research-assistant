@@ -18,7 +18,7 @@ import math
 import re
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional
+from typing import Dict, Iterable, List, Optional, Tuple
 
 from discovery_module import sources as S
 from search_module.bow_builder import KEYWORD_STOPWORDS, WORD_RE
@@ -147,30 +147,39 @@ def _annotate(results: List[Dict], library_dir: Optional[Path]) -> List[Dict]:
     return results
 
 
-def _run_parallel(jobs: Dict[str, callable]) -> Dict[str, List[Dict]]:
-    out = {}
+def _run_parallel(jobs: Dict[str, callable]) -> Tuple[Dict[str, List[Dict]], Dict[str, str]]:
+    """Run the searches at once: ({source: results}, {source: why it gave nothing})."""
+    def one(fn):
+        S.reset_failure()
+        try:
+            found = fn() or []
+        except Exception as exc:
+            logger.warning("Discovery source failed: %s", exc)
+            return [], "unexpected answer"
+        return found, "" if found else S.last_failure()
+
+    out, failed = {}, {}
     with ThreadPoolExecutor(max_workers=max(1, len(jobs))) as pool:
-        futures = {name: pool.submit(fn) for name, fn in jobs.items()}
+        futures = {name: pool.submit(one, fn) for name, fn in jobs.items()}
         for name, fut in futures.items():
-            try:
-                out[name] = fut.result() or []
-            except Exception as exc:
-                logger.warning("Discovery source %s failed: %s", name, exc)
-                out[name] = []
-    return out
+            out[name], why = fut.result()
+            if why:
+                failed[name] = why
+    return out, failed
 
 
 def search_literature(query: str, sources: Iterable[str] = DEFAULT_SOURCES, limit: int = 20,
                       year: str = "", library_dir: Optional[Path] = None) -> Dict:
     """Search several scholarly databases at once.
 
-    Returns ``{"query", "results": [...], "per_source": {source: n_hits}}``.
+    Returns ``{"query", "results": [...], "per_source": {source: n_hits},
+    "failed": {source: reason}}``; ``failed`` lists the databases that refused or did not answer.
     """
     sources = [s for s in sources if s in SEARCHERS] or list(DEFAULT_SOURCES)
-    raw = _run_parallel({s: (lambda s=s: SEARCHERS[s](query, limit, year)) for s in sources})
+    raw, failed = _run_parallel({s: (lambda s=s: SEARCHERS[s](query, limit, year)) for s in sources})
     results = merge_ranked(raw.values())[:limit]
     return {"query": query, "results": _annotate(results, library_dir),
-            "per_source": {s: len(v) for s, v in raw.items()}}
+            "per_source": {s: len(v) for s, v in raw.items()}, "failed": failed}
 
 
 # ---------------------------------------------------------------------------
@@ -228,7 +237,7 @@ def related_to_text(text: str, sources: Iterable[str] = ("arxiv", "openalex", "s
         n_docs = len({h for entries in bow_index.values() for h, _ in entries})
     terms = extract_query_terms(text, bow_index=bow_index, n_docs=n_docs)
     if not terms:
-        return {"query": "", "terms": [], "results": [], "per_source": {}}
+        return {"query": "", "terms": [], "results": [], "per_source": {}, "failed": {}}
     # Semantic Scholar / OpenAlex handle natural language; arXiv gets the key terms.
     natural = " ".join((text or "").split()[:40])
     jobs = {}
@@ -241,10 +250,10 @@ def related_to_text(text: str, sources: Iterable[str] = ("arxiv", "openalex", "s
         jobs["openalex"] = lambda: S.openalex_search(natural, limit=limit)
     if "crossref" in sources:
         jobs["crossref"] = lambda: S.crossref_search(natural, limit=limit)
-    raw = _run_parallel(jobs)
+    raw, failed = _run_parallel(jobs)
     results = merge_ranked(raw.values())[:limit]
     return {"query": " ".join(terms), "terms": terms, "results": _annotate(results, library_dir),
-            "per_source": {s: len(v) for s, v in raw.items()}}
+            "per_source": {s: len(v) for s, v in raw.items()}, "failed": failed}
 
 
 def related_to_paper(seed: Dict, limit: int = 20, library_dir: Optional[Path] = None,
@@ -268,7 +277,7 @@ def related_to_paper(seed: Dict, limit: int = 20, library_dir: Optional[Path] = 
         terms = extract_query_terms(title + " " + " ".join(seed.get("keywords") or []), n=5)
         if terms:
             jobs["arxiv_title"] = lambda: arxiv_terms_search(terms, limit)
-    raw = _run_parallel(jobs)
+    raw, failed = _run_parallel(jobs)
     seed_keys = {f"arxiv:{ax}"} if ax else set()
     if doi:
         seed_keys.add(f"doi:{doi}")
@@ -276,7 +285,7 @@ def related_to_paper(seed: Dict, limit: int = 20, library_dir: Optional[Path] = 
                if _key(r) not in seed_keys and norm_title(r.get("title")) != norm_title(title)][:limit]
     return {"seed": {"title": title, "doi": doi, "arxiv_id": ax},
             "results": _annotate(results, library_dir),
-            "per_source": {s: len(v) for s, v in raw.items()}}
+            "per_source": {s: len(v) for s, v in raw.items()}, "failed": failed}
 
 
 # ---------------------------------------------------------------------------

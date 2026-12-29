@@ -5,8 +5,10 @@ Every function returns a list of *candidate* dicts with a common schema::
     {"title", "authors" (list[str]), "year" (str), "abstract", "doi",
      "arxiv_id", "venue", "url", "pdf_url", "citation_count", "source"}
 
-Missing fields are empty strings / lists. No API key is needed; set
-``S2_API_KEY`` (Semantic Scholar) or ``OPENALEX_API_KEY`` to get higher limits.
+Missing fields are empty strings / lists. The keyless limits of Semantic Scholar and OpenAlex
+are low and shared by everyone on the same network: set ``S2_API_KEY`` and
+``OPENALEX_API_KEY`` (both free). When a service refuses, the functions return an empty list
+and :func:`last_failure` says why.
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ import html
 import logging
 import os
 import re
+import threading
 import time
 import xml.etree.ElementTree as ET
 from typing import Dict, List, Optional
@@ -31,27 +34,62 @@ OLD_ARXIV_ID_RE = re.compile(r"\b([a-z\-]+(?:\.[A-Z]{2})?/\d{7})(v\d+)?\b")
 _session = requests.Session()
 _session.headers["User-Agent"] = USER_AGENT
 
+MAX_WAIT = 60   # a service asking to wait longer (e.g. until tomorrow) is not retried
+_KEYS = {"api.openalex.org": "OPENALEX_API_KEY", "api.semanticscholar.org": "S2_API_KEY"}
+_state = threading.local()      # each source runs in its own thread
+
+
+def reset_failure() -> None:
+    _state.failure = ""
+
+
+def last_failure() -> str:
+    """Why the last failed request of this thread failed ('' if none did)."""
+    return getattr(_state, "failure", "")
+
+
+def _fail(url: str, resp: Optional[requests.Response]) -> None:
+    if resp is None:
+        _state.failure = "no connection or no answer"
+    elif resp.status_code == 429:
+        daily = "budget" in resp.text[:2000].lower()
+        key = _KEYS.get(url.split("/")[2], "")
+        hint = f"; a free {key} in .env raises it" if key and not os.getenv(key) else ""
+        _state.failure = ("daily limit reached" if daily else "rate limit reached") + hint
+    elif resp.status_code in (401, 403):
+        _state.failure = f"access refused (HTTP {resp.status_code}); check the API key"
+    else:
+        _state.failure = f"service error (HTTP {resp.status_code})"
+
 
 def _get(url: str, params: Optional[dict] = None, headers: Optional[dict] = None,
          retries: int = 3, backoff: float = 3.0) -> Optional[requests.Response]:
-    """GET with retry on 429/5xx; returns None when the service stays unavailable."""
+    """GET with retry on 429/5xx; returns None when the service stays unavailable
+    (the reason is then in :func:`last_failure`)."""
+    resp = None
     for attempt in range(retries):
         try:
             resp = _session.get(url, params=params, headers=headers, timeout=TIMEOUT)
         except requests.RequestException as exc:
-            logger.warning("Request to %s failed: %s", url, exc)
+            logger.warning("Request to %s failed: %s", url, type(exc).__name__)   # exc may hold the API key
             resp = None
         if resp is not None and resp.status_code == 200:
             return resp
         if resp is not None and resp.status_code not in (429, 500, 502, 503, 504):
             logger.info("%s returned HTTP %s", url, resp.status_code)
+            if resp.status_code != 404:      # 404: the service answered, it has no such paper
+                _fail(url, resp)
             return None
         wait = backoff * (attempt + 1)
         if resp is not None and resp.headers.get("Retry-After", "").isdigit():
-            wait = min(int(resp.headers["Retry-After"]), 30)
+            asked = int(resp.headers["Retry-After"])
+            if asked > MAX_WAIT:
+                break
+            wait = min(asked, 30)
         if attempt < retries - 1:
             time.sleep(wait)
-    logger.warning("Giving up on %s after %d attempts", url, retries)
+    _fail(url, resp)
+    logger.warning("Giving up on %s: %s", url, last_failure())
     return None
 
 

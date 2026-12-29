@@ -103,14 +103,15 @@ _DOI_LOCK = threading.Lock()
 
 def complete_metadata(metas: Sequence[Dict], doi_lookup: Optional[Callable[[str], Optional[Dict]]],
                       timeout: float = 8.0) -> None:
-    """Fill in the missing year and journal of papers from their DOI (Crossref), in place.
+    """Fill in the missing year and journal of papers from their DOI (Crossref), in place, and
+    flag the retracted ones (``_retraction``, see audit_module.retraction).
 
     Only the DOIs are sent, never text of the manuscript. Lookups run in parallel; the ones
-    not back within ``timeout`` seconds are skipped (the reference then lacks year/journal).
+    not back within ``timeout`` seconds are skipped (nothing is then filled in or flagged).
     """
     if not doi_lookup:
         return
-    todo = [m for m in metas if m.get("doi") and (not _year(m) or not (m.get("journal") or m.get("venue")))]
+    todo = [m for m in metas if m.get("doi")]
     if not todo:
         return
 
@@ -121,7 +122,7 @@ def complete_metadata(metas: Sequence[Dict], doi_lookup: Optional[Callable[[str]
         try:
             rec = doi_lookup(doi)
         except Exception:
-            rec = None
+            return None             # network trouble: ask again next time
         with _DOI_LOCK:
             _DOI_CACHE[doi] = rec
         return rec
@@ -135,6 +136,8 @@ def complete_metadata(metas: Sequence[Dict], doi_lookup: Optional[Callable[[str]
         rec, m = f.result(), futs[f]
         if not rec:
             continue
+        if rec.get("retraction"):
+            m["_retraction"] = rec["retraction"]
         if not _year(m) and rec.get("year"):
             m["year"] = str(rec["year"])
         if not (m.get("journal") or m.get("venue")) and rec.get("journal"):
@@ -145,6 +148,8 @@ def _with_reference(paper: Dict, meta: Dict) -> Dict:
     paper = dict(paper)
     paper["reference"] = format_reference(meta) if meta else ""
     paper["doi"] = meta.get("doi", "") if meta else ""
+    if meta and meta.get("_retraction"):
+        paper["retraction"] = meta["_retraction"]
     if not paper.get("authors"):
         paper["authors"] = short_authors(meta)
     if not paper.get("year"):
@@ -207,6 +212,10 @@ def _key(c: Dict) -> str:
     return doi or re.sub(r"[^a-z0-9]", "", str(c.get("title") or "").lower())[:80]
 
 
+class SourceUnavailable(RuntimeError):
+    """A web source refused or did not answer; the message says why."""
+
+
 def online_suggestions(text: str, search_source: Callable[[str, str, int], List[Dict]],
                        sources: Sequence[str] = ("openalex", "semantic_scholar", "crossref"),
                        limit: int = 10, timeout: float = 20.0) -> Dict:
@@ -214,7 +223,8 @@ def online_suggestions(text: str, search_source: Callable[[str, str, int], List[
 
     ``search_source(claim, source, limit)`` returns that source's results best first. Sources
     that do not answer within ``timeout`` seconds (rate limits, retries) are left out and
-    listed in ``slow``; the results of the others are interleaved and de-duplicated.
+    listed in ``slow``; those that refused (``search_source`` raises SourceUnavailable) in
+    ``failed`` with the reason. The results of the others are interleaved and de-duplicated.
     """
     claim = ev.clean_claim(text)
     if len(claim.split()) < 3:
@@ -223,12 +233,14 @@ def online_suggestions(text: str, search_source: Callable[[str, str, int], List[
     futs = {pool.submit(search_source, claim, s, limit): s for s in sources}
     done, pending = wait(futs, timeout=timeout)
     pool.shutdown(wait=False)
-    lists = []
+    lists, failed = [], {}
     for f in done:
         try:
             lists.append(f.result() or [])
+        except SourceUnavailable as e:
+            failed[futs[f]] = str(e)
         except Exception:
-            lists.append([])
+            failed[futs[f]] = "unexpected answer"
     merged, seen = [], set()
     for rank in range(max((len(x) for x in lists), default=0)):
         for lst in lists:
@@ -247,4 +259,4 @@ def online_suggestions(text: str, search_source: Callable[[str, str, int], List[
             "in_library": bool(c.get("in_library")), "hash_id": c.get("hash_id", ""),
             "downloadable": bool(c.get("downloadable")), "reference": format_reference(c), "candidate": c,
         })
-    return {"claim": claim, "results": results, "slow": sorted(futs[f] for f in pending)}
+    return {"claim": claim, "results": results, "slow": sorted(futs[f] for f in pending), "failed": failed}

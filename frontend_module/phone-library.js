@@ -133,9 +133,14 @@
   async function settled(jobs) {
     const names = Object.keys(jobs);
     const res = await Promise.allSettled(names.map((k) => jobs[k]()));
-    const out = {};
-    names.forEach((k, i) => { out[k] = res[i].status === "fulfilled" ? res[i].value : []; });
-    return out;
+    const raw = {}, failed = {};
+    names.forEach((k, i) => {
+      raw[k] = res[i].status === "fulfilled" ? res[i].value : [];
+      if (res[i].status !== "fulfilled") {
+        failed[k] = / 429$/.test(String(res[i].reason && res[i].reason.message)) ? "limit reached" : "no answer";
+      }
+    });
+    return { raw, failed };
   }
   function annotate(results) {
     return results.map((c) => {
@@ -144,32 +149,32 @@
     });
   }
   async function discover(kind, arg, limit = 20) {
-    let raw;
+    let raw, failed;
     let extra = {};
     if (kind === "search") {
       const sources = (arg.sources || []).filter((s) => s === "openalex" || s === "crossref");
       const jobs = {};
       if (!sources.length || sources.includes("openalex")) jobs.openalex = () => openalexSearch(arg.query, limit);
       if (sources.includes("crossref")) jobs.crossref = () => crossrefSearch(arg.query, limit);
-      raw = await settled(jobs);
+      ({ raw, failed } = await settled(jobs));
     } else if (kind === "text") {
       const terms = L.extractQueryTerms(arg.text);
       extra = { terms, query: terms.join(" ") };
-      raw = await settled({ openalex: () => openalexSearch(terms.join(" "), limit) });
+      ({ raw, failed } = await settled({ openalex: () => openalexSearch(terms.join(" "), limit) }));
     } else {
       const p = byHash(arg.hash) || {};
       extra = { seed: { title: p.title, doi: p.doi, arxiv_id: p.arxiv_id } };
       const terms = L.extractQueryTerms(`${p.title || ""} ${(p.keywords || []).join(" ")}`, 4);
-      raw = await settled({
+      ({ raw, failed } = await settled({
         openalex_related: () => openalexRelated(p, limit),
         openalex: () => (terms.length ? openalexSearch(terms.join(" "), limit) : Promise.resolve([])),
-      });
+      }));
     }
     const merged = L.mergeRanked(Object.values(raw))
       .filter((c) => !extra.seed || L.normTitle(c.title) !== L.normTitle(extra.seed.title)).slice(0, limit);
     const per = {};
     Object.entries(raw).forEach(([k, v]) => { per[k] = v.length; });
-    return { results: annotate(merged), per_source: per, ...extra };
+    return { results: annotate(merged), per_source: per, failed, ...extra };
   }
 
   // ---- "add to library" requests, carried out by the computer at its next sync

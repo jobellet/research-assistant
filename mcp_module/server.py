@@ -192,10 +192,12 @@ class McpServer:
         return True
 
     def _search_online(self, query, sources, limit, year):
+        """(results, {source that failed: reason})"""
         if self._searcher:
-            return self._searcher(query, sources, limit, year)
+            return self._searcher(query, sources, limit, year), {}
         from discovery_module import discover
-        return discover.search_literature(query, sources=sources, limit=limit, year=year or "")["results"]
+        res = discover.search_literature(query, sources=sources, limit=limit, year=year or "")
+        return res["results"], res["failed"]
 
     def call_tool(self, name: str, args: Dict[str, Any]) -> str:
         if name == "discover_papers":
@@ -204,8 +206,9 @@ class McpServer:
                 raise ValueError("query is required")
             limit = max(1, min(int(args.get("limit") or 10), MAX_RESULTS))
             sources = [s for s in (args.get("sources") or ["openalex", "arxiv"]) if isinstance(s, str)]
-            res = self._search_online(query, sources, limit, str(args.get("year") or ""))
-            return json.dumps([_short(c) for c in res], ensure_ascii=False)
+            res, failed = self._search_online(query, sources, limit, str(args.get("year") or ""))
+            found = [_short(c) for c in res]
+            return json.dumps({"results": found, "sources_not_searched": failed} if failed else found, ensure_ascii=False)
         if self.library is None:
             raise ValueError(f"unknown tool {name}")
         if self.mode == "full" or (self.mode == "library" and name == "check_in_library"):

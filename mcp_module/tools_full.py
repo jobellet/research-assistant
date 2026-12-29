@@ -308,14 +308,19 @@ def make_handlers(server) -> Dict[str, Callable[[Dict], str]]:
                            "next_offset": off + size if off + size < len(text) else None, "text": chunk},
                           ensure_ascii=False)
 
+    def found(res):
+        papers = [_short(c) for c in (res.get("results") if isinstance(res, dict) else res) or []]
+        failed = res.get("failed") if isinstance(res, dict) else None
+        return {"results": papers, "sources_not_searched": failed} if failed else papers
+
     def related(args):
         m = resolve(args)
         res = app().get(f"/api/discover/related/{m['id']}", {"limit": _n(args, 10)})
-        return _clip([_short(c) for c in (res.get("results") if isinstance(res, dict) else res) or []])
+        return _clip(found(res))
 
     def for_text(args):
         res = app().post("/api/discover/text", {"text": str(args.get("text", "")), "limit": _n(args, 10)})
-        return _clip([_short(c) for c in (res.get("results") if isinstance(res, dict) else res) or []])
+        return _clip(found(res))
 
     def neighbors(args):
         return _clip(app().get(f"/api/graph/neighbors/{resolve(args)['id']}"))

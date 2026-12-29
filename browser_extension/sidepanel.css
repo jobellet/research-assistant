@@ -90,3 +90,7 @@ details.fold > summary .badge { flex: none; }
 ul.pick { list-style: none; padding: 0; margin: 0; max-height: 320px; overflow-y: auto; }
 ul.pick li { padding: 5px 2px; border-bottom: 1px solid var(--line); }
 ul.pick li .title { display: block; }
+
+/* retraction notices */
+.retraction { color: var(--bad); font-weight: 600; }
+.retraction.concern { color: var(--warn); }

@@ -60,6 +60,10 @@ takes a few minutes; one audit per project runs at a time. The result lists DOI 
 project, references never cited, the evidence for each citation and possibly
 missing citations. The report is also saved in the project (`citation_audit.json`).
 
+**Retractions.** The DOI check also reports references that were retracted, withdrawn or carry an expression of
+concern (Crossref, which includes the Retraction Watch database), and lists the references it could not check.
+*Find a citation* and the preview of **Cite here** show the same warning. Only DOIs are sent.
+
 ## Cite here: insert a citation in the Doc
 
 Every paper in the results (matching sentences, *Find a citation*) has **Cite here**. With the sentence still
@@ -127,6 +131,7 @@ its matching sentences. The same folding applies to *Check selection*.
 
 Every paper has **Copy reference** (`Authors (year) Title. Journal. https://doi.org/…`) to paste into the
 reference list. Missing years and journals are completed from the DOI in Crossref (only the DOI is sent).
+If a web source refuses to answer (for example OpenAlex's daily limit), the panel says which one and why.
 Read the sentences before citing: a paper on the same topic is not always evidence for the claim.
 
 The same search is available to AI assistants through the MCP tool `find_citation` (local by default; `online`

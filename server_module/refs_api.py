@@ -782,14 +782,20 @@ def suggest_citations(name: str, req: SuggestRequest):
 
 @router.post("/api/projects/{name}/suggest-citations/online")
 def suggest_citations_online(name: str, req: OnlineSuggestRequest):
-    """Web search (OpenAlex, Semantic Scholar, arXiv) for a sentence. Sends the sentence to them."""
-    from project_module.suggest import online_suggestions
+    """Web search (OpenAlex, Semantic Scholar, Crossref) for a sentence. Sends the sentence to them."""
+    from project_module.suggest import SourceUnavailable, online_suggestions
     _check_sentence(req.text)
     _refs(name)
     if not _ctx.get("related_to_text"):
         raise HTTPException(status_code=503, detail="Online search is not available.")
+
+    def search(claim, source, n):
+        found = _ctx["related_to_text"](claim, sources=(source,), limit=n) or {}
+        if not found.get("results") and (found.get("failed") or {}).get(source):
+            raise SourceUnavailable(found["failed"][source])
+        return found.get("results", [])
+
     try:
-        search = lambda claim, source, n: (_ctx["related_to_text"](claim, sources=(source,), limit=n) or {}).get("results", [])
         return online_suggestions(req.text, search, limit=max(1, min(req.limit, 20)))
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
@@ -808,6 +814,7 @@ class CiteRequest(BaseModel):
 
 @router.post("/api/projects/{name}/cite")
 def cite_paper(name: str, req: CiteRequest):
+    from audit_module.retraction import retraction_notice
     from project_module.reference_style import cell_reference, crossref_record
     h = _valid_hash(req.hash_id)
     _refs(name)
@@ -819,4 +826,5 @@ def cite_paper(name: str, req: CiteRequest):
     rec = crossref_record(meta.get("doi", "")) if meta.get("doi") else None
     reference = cell_reference(rec) if rec else cell_reference(meta)
     return {**added, "hash_id": h, "reference": reference, "doi": meta.get("doi", ""),
-            "title": meta.get("title", ""), "source": "crossref" if rec else "library"}
+            "title": meta.get("title", ""), "source": "crossref" if rec else "library",
+            "retraction": retraction_notice(rec) if rec else None, "retraction_checked": bool(rec)}

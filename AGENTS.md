@@ -104,11 +104,11 @@ Test suite for semantic search, path traversal defense, metadata filtering, and 
 #### [`test_potd.py`](test_potd.py)
 Quick test script checking `fetch_cited_by_for_doi()` with Nature DOI (`10.1038/nature14402`).
 
-#### [`patch_years.py`](patch_years.py) *(Obsolete/Hardcoded)*
-Patches missing or incorrect publication years in `metadata.json` via Crossref API.
-- `get_year_from_crossref(doi: str)` -> `str | None`: Fetches issued year from Crossref.
-- `process_file(meta_path: Path)` -> `bool`: Updates a single `metadata.json` file.
-- `main()`: ThreadPoolExecutor batch processing over library.
+#### [`patch_years.py`](patch_years.py)
+Fills in missing publication years from Crossref by DOI (never changes or removes an existing year). Reports by default; `--apply` backs up to `backups/`, then writes `metadata.json` and the Chroma index (stop the server first).
+
+#### [`audit_module/retraction.py`](audit_module/retraction.py)
+- `retraction_notice(msg)` -> `dict | None`: retraction or expression of concern in a Crossref record (`updated-by`, includes Retraction Watch). Used by the citation audit, *Find a citation* and *Cite here*.
 
 #### [`update_chroma.py`](update_chroma.py) *(Obsolete/Hardcoded)*
 Syncs updated metadata (years, DOIs) from `metadata.json` files back into ChromaDB collections.

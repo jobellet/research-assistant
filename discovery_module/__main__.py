@@ -36,6 +36,8 @@ def _print(results, as_json):
         return
     if "per_source" in results:
         print("hits per source:", ", ".join(f"{k}={v}" for k, v in results["per_source"].items()))
+    for source, why in (results.get("failed") or {}).items():
+        print(f"NOT SEARCHED: {source}: {why}")
     if results.get("terms"):
         print("query terms:", ", ".join(results["terms"]))
     for i, c in enumerate(results.get("results", []), 1):

@@ -42,7 +42,8 @@
   const SOURCE_LABEL = {
     arxiv: "arXiv", openalex: "OpenAlex", semantic_scholar: "S2", crossref: "Crossref",
     semantic_scholar_recommendations: "S2 similar", semantic_scholar_citations: "cites it",
-    openalex_related: "OpenAlex related",
+    openalex_related: "OpenAlex related", s2_recommendations: "S2 similar", s2_citations: "S2 citations",
+    arxiv_title: "arXiv",
   };
 
   function render(data, heading) {
@@ -53,13 +54,18 @@
       ? Object.entries(data.per_source).map(([k, v]) => `${SOURCE_LABEL[k] || k}: ${v}`).join(" · ")
       : "";
     setStatus(`${results.length} papers${per ? " — " + per : ""}`);
+    const failed = Object.entries((data && data.failed) || {});
+    const warning = failed.length
+      ? `<div class="discover-meta" role="alert" style="margin-bottom:0.75rem;padding:0.5rem;border:1px solid #d97706;border-radius:6px">` +
+        `⚠ Not searched, results are incomplete: ${failed.map(([k, why]) => `<b>${esc(SOURCE_LABEL[k] || k)}</b> (${esc(why)})`).join(", ")}</div>`
+      : "";
     if (!results.length) {
-      resultsEl.innerHTML = `<div class="empty-state" style="text-align:center;padding:2rem 1rem">
-        <div class="text-secondary">No results. Databases may be rate-limiting; try again in a minute or select other sources.</div></div>`;
+      resultsEl.innerHTML = warning + `<div class="empty-state" style="text-align:center;padding:2rem 1rem">
+        <div class="text-secondary">${failed.length ? "No results from the databases that answered." : "No results. Try other words or select other sources."}</div></div>`;
       return;
     }
     const head = heading ? `<div class="discover-meta" style="margin-bottom:0.75rem">${heading}</div>` : "";
-    resultsEl.innerHTML = head + results.map((r, i) => {
+    resultsEl.innerHTML = warning + head + results.map((r, i) => {
       const authors = (r.authors || []).slice(0, 3).join(", ") + ((r.authors || []).length > 3 ? " et al." : "");
       const ident = r.arxiv_id ? `arXiv:${esc(r.arxiv_id)}` : (r.doi ? `doi:${esc(r.doi)}` : "");
       const badges = (r.sources || []).map((s) => `<span class="source-badge">${esc(SOURCE_LABEL[s] || s)}</span>`).join("");

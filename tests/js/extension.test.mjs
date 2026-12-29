@@ -205,3 +205,27 @@ test("suggested papers are folded: title line visible, sentences behind the tria
   assert.match(h, /<\/details><div class="foot"><button class="link cite" data-cite="a1"/);
   assert.match(h, /id="pick-box"/);
 });
+
+test("retraction notices and failed web sources are shown", async () => {
+  const { renderOnline, renderSuggestions, retractionHtml } = await import("../../browser_extension/lib.js");
+  const notice = { kind: "retracted", label: "Retracted", date: "2010-02-06", doi: "10.5555/notice" };
+  assert.equal(retractionHtml(null), "");
+  assert.match(retractionHtml(notice), /Retracted \(2010\).*data-open="https:\/\/doi\.org\/10\.5555\/notice"/);
+  assert.match(retractionHtml({ kind: "concern", label: "Expression of concern" }), /retraction concern/);
+  const sug = renderSuggestions({ claim: "c", library: [], project: [
+    { hash_id: "a", title: "Reef", retraction: notice, passages: [] }, { hash_id: "b", title: "Kelp", passages: [] }] });
+  assert.equal((sug.match(/<span class="retraction">Retracted<\/span>/g) || []).length, 1);
+  assert.match(sug, /OpenAlex, Semantic Scholar and Crossref/);
+  const online = renderOnline({ results: [], failed: { openalex: "daily limit <reached>" } }, []);
+  assert.match(online, /Not searched: OpenAlex \(daily limit &lt;reached&gt;\)/);
+});
+
+test("the audit lists retracted references first and says what was not checked", () => {
+  const ref = (n, extra) => ({ n, reference: `Ref ${n}`, doi: "", in_project: "h", cited_in: [0], ...extra });
+  const html = renderAudit({ summary: { retracted: ["1"], retraction_unchecked: ["2"] }, citations: [],
+    references: [ref("1", { retraction: { label: "Retracted", date: "2012" } }), ref("2")] });
+  assert.match(html, /Retracted or questioned papers.*Ref\. 1/s);
+  assert.match(html, /Retraction not checked.*reference\(s\) 2/);
+  assert.match(renderAudit({ summary: { retracted: [] }, references: [], citations: [] }), /No retraction found/);
+  assert.doesNotMatch(renderAudit({ summary: {}, references: [], citations: [] }), /retraction/i);
+});

@@ -21,6 +21,7 @@ import urllib.request
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
+from audit_module.retraction import retraction_notice
 from evidence_module import passages as ev
 from project_module.citations import expand_label, parse_numbered_references
 
@@ -75,7 +76,7 @@ def _words(text: str) -> List[str]:
 
 
 def crossref_lookup(doi: str, timeout: float = 15.0) -> Optional[Dict]:
-    """Crossref record of a DOI (title, year, first author), None if the DOI is unknown."""
+    """Crossref record of a DOI (title, year, first author, retraction), None if the DOI is unknown."""
     url = "https://api.crossref.org/works/" + urllib.parse.quote(doi, safe="/:;()")
     req = urllib.request.Request(url, headers={"User-Agent": "research-assistant citation-audit"})
     for attempt in range(4):
@@ -95,7 +96,8 @@ def crossref_lookup(doi: str, timeout: float = 15.0) -> Optional[Dict]:
     authors = msg.get("author") or []
     return {"title": (msg.get("title") or [""])[0], "year": year,
             "first_author": (authors[0].get("family") or authors[0].get("name") or "") if authors else "",
-            "journal": (msg.get("container-title") or [""])[0]}
+            "journal": (msg.get("container-title") or [""])[0],
+            "retraction": retraction_notice(msg)}
 
 
 def check_doi(entry: Dict, lookup: Callable[[str], Optional[Dict]] = crossref_lookup) -> Dict:
@@ -122,7 +124,7 @@ def check_doi(entry: Dict, lookup: Callable[[str], Optional[Dict]] = crossref_lo
     if rec["first_author"] and not author_ok:
         problems.append(f"first author differs (Crossref: {rec['first_author']})")
     return {"status": "ok" if not problems else "mismatch", "problems": problems,
-            "title_match": title_match, "crossref": rec}
+            "title_match": title_match, "crossref": rec, "retraction": rec.get("retraction")}
 
 
 # --------------------------------------------------------------------------- audit
@@ -233,12 +235,20 @@ def run_audit(draft: str, papers: List[Dict], encoder, library_dir: Path, resolv
         hid = resolver.resolve_number(num)
         item = {"n": num, "reference": entry["text"][:400], "doi": entry["doi"],
                 "in_project": hid, "cited_in": cited_numbers.get(num, [])}
+        pdoi = (titles.get(hid, {}).get("doi") or "").lower() if hid else ""
         if hid:
-            pdoi = (titles.get(hid, {}).get("doi") or "").lower()
             if pdoi and entry["doi"] and pdoi != entry["doi"].lower():
                 item["doi_differs_from_library"] = pdoi
         if check_dois:
-            item["doi_check"] = check_doi(entry, doi_lookup)
+            check = item["doi_check"] = check_doi(entry, doi_lookup)
+            notice = check.get("retraction")
+            if pdoi and check["status"] == "no_doi":       # no DOI in the list: use the library's
+                try:
+                    notice = (doi_lookup(pdoi) or {}).get("retraction")
+                except Exception as e:
+                    check.update(status="error", error=str(e)[:200])
+            if notice:
+                item["retraction"] = notice
             time.sleep(0.3)
         ref_report.append(item)
 
@@ -252,6 +262,12 @@ def run_audit(draft: str, papers: List[Dict], encoder, library_dir: Path, resolv
         "doi_problems": [r["n"] for r in ref_report
                          if r.get("doi_check", {}).get("status") in ("not_found", "mismatch")
                          or r.get("doi_differs_from_library")],
+        "retracted": [r["n"] for r in ref_report if r.get("retraction")],
+        # no DOI, unknown DOI or no answer from Crossref: a retraction would not have been seen
+        "retraction_unchecked": [r["n"] for r in ref_report
+                                 if r.get("doi_check", {}).get("status") in ("error", "not_found")
+                                 or r.get("doi_check", {}).get("status") == "no_doi" and not (
+                                     r["in_project"] and titles.get(r["in_project"], {}).get("doi"))],
         "better_match_elsewhere": sum(1 for c in citations for p in c["parts"] if "better_match_elsewhere" in p),
         "possibly_missing": len(possibly_missing),
     }

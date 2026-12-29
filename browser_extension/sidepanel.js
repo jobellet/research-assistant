@@ -1,4 +1,4 @@
-import { DEFAULT_SERVER, VERDICT, api, countBetween, renderPickList, docIdFromUrl, docMobilePathFromUrl, esc, htmlToText,
+import { DEFAULT_SERVER, VERDICT, api, countBetween, renderPickList, retractionHtml, docIdFromUrl, docMobilePathFromUrl, esc, htmlToText,
   looksLikeDocHtml, normalizeServer, renderAudit, renderEvidence, renderOnline, renderSuggestions, ringSvg, splitSentences }
   from "./lib.js";
 import { paragraphs, pickBody, planCitation, planRenumber, toRequests } from "./docs_edit.js";
@@ -337,7 +337,10 @@ async function citeHere(btn) {
       ? `${plan.renumbered} other citation(s) and ${plan.refsShifted} reference(s) renumbered (order of first appearance).`
       : "Nothing else is renumbered.";
     const what = (plan.isNew ? `New reference <strong>${plan.number}</strong>. ` : `Reference <strong>${plan.number}</strong> of the list. `) + moves;
-    box.innerHTML = `<h3>Cite here</h3><p class="note">After “…${esc(plan.after.slice(-50))}” insert <strong>${esc(plan.label)}</strong>.
+    const warning = ref.retraction
+      ? `<p class="note bad">${retractionHtml(ref.retraction)}: read the notice before citing this paper.</p>`
+      : ref.retraction_checked ? "" : `<p class="hint">Retraction not checked (no DOI, or Crossref did not answer).</p>`;
+    box.innerHTML = `<h3>Cite here</h3>${warning}<p class="note">After “…${esc(plan.after.slice(-50))}” insert <strong>${esc(plan.label)}</strong>.
       ${what}</p>${plan.isNew ? `<p class="ref">${esc(plan.number)}. ${esc(ref.reference)}</p>` : ""}
       <p class="hint">The paper is also added to the project “${esc(project)}” and its sentences are indexed.
       To undo: Docs › File › Version history.</p>

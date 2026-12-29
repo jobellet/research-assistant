@@ -52,7 +52,7 @@ git-ignored, so keys never end up in the repository):
 | `GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `MISTRAL_API_KEY`, … | Optional AI provider for **Ask** (Section 13); or set it in ⚙ Settings. |
 | `GOOGLE_CLIENT_ID` | Optional Google OAuth Web Client ID for Drive sync (Section 14). |
 | `S2_API_KEY` | Optional [Semantic Scholar key](https://www.semanticscholar.org/product/api): higher rate limits for Discover and citation links. |
-| `OPENALEX_API_KEY` | Optional OpenAlex key (higher rate limits). |
+| `OPENALEX_API_KEY` | Recommended: free [OpenAlex key](https://help.openalex.org/api/authentication/). Without it the daily limit is low and shared by everyone on your network; Discover says when it is reached. |
 | `DATA_DIR` | Store `library/`, `inbox/` and `chroma_db/` elsewhere (e.g. a synced drive). |
 | `PORT` | Server port (default `8000`). |
 
