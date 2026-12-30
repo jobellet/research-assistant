@@ -13,6 +13,10 @@ from pathlib import Path
 # Add project root to sys.path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from dotenv import load_dotenv
+
+load_dotenv(Path(__file__).resolve().parent.parent / ".env")   # API keys
+
 from db_module.db_manager import DBManager
 from graph_module.graph_builder import build_semantic_graph
 from graph_module.citation_fetcher import build_citation_graph

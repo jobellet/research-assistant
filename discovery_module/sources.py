@@ -16,10 +16,13 @@ from __future__ import annotations
 import html
 import logging
 import os
+import random
 import re
+import tempfile
 import threading
 import time
 import xml.etree.ElementTree as ET
+from pathlib import Path
 from typing import Dict, List, Optional
 
 import requests
@@ -36,6 +39,38 @@ _session.headers["User-Agent"] = USER_AGENT
 
 MAX_WAIT = 60   # a service asking to wait longer (e.g. until tomorrow) is not retried
 _KEYS = {"api.openalex.org": "OPENALEX_API_KEY", "api.semanticscholar.org": "S2_API_KEY"}
+# Semantic Scholar allows 1 request per second per key, all endpoints together. The time of the
+# last request is kept in a file, so the server, the MCP server and the scripts share the limit.
+S2_HOST = "api.semanticscholar.org"
+S2_INTERVAL = 1.2
+S2_CLOCK = Path(tempfile.gettempdir()) / "research-assistant-s2-last-request"
+_s2_lock = threading.Lock()
+
+
+def _s2_wait_turn() -> None:
+    """Reserve the next free second for this request, then sleep until it comes."""
+    with _s2_lock, open(S2_CLOCK, "a+") as f:
+        try:
+            import fcntl
+            fcntl.flock(f, fcntl.LOCK_EX)          # released when the file is closed
+        except ImportError:                         # Windows: limit per process only
+            pass
+        f.seek(0)
+        now = time.time()
+        try:
+            last = float(f.read() or 0)
+        except ValueError:
+            last = 0.0
+        if last > now + 600:                        # the computer's clock was set back
+            last = 0.0
+        turn = max(now, last + S2_INTERVAL)
+        f.seek(0)
+        f.truncate()
+        f.write(repr(turn))
+    if turn > now:
+        time.sleep(turn - now)
+
+
 _state = threading.local()      # each source runs in its own thread
 
 
@@ -64,10 +99,12 @@ def _fail(url: str, resp: Optional[requests.Response]) -> None:
 
 def _get(url: str, params: Optional[dict] = None, headers: Optional[dict] = None,
          retries: int = 3, backoff: float = 3.0) -> Optional[requests.Response]:
-    """GET with retry on 429/5xx; returns None when the service stays unavailable
+    """GET with exponential backoff on 429/5xx; returns None when the service stays unavailable
     (the reason is then in :func:`last_failure`)."""
     resp = None
     for attempt in range(retries):
+        if url.split("/")[2] == S2_HOST:
+            _s2_wait_turn()
         try:
             resp = _session.get(url, params=params, headers=headers, timeout=TIMEOUT)
         except requests.RequestException as exc:
@@ -80,12 +117,12 @@ def _get(url: str, params: Optional[dict] = None, headers: Optional[dict] = None
             if resp.status_code != 404:      # 404: the service answered, it has no such paper
                 _fail(url, resp)
             return None
-        wait = backoff * (attempt + 1)
+        wait = min(backoff * 2 ** attempt, 30) + random.random()
         if resp is not None and resp.headers.get("Retry-After", "").isdigit():
             asked = int(resp.headers["Retry-After"])
             if asked > MAX_WAIT:
                 break
-            wait = min(asked, 30)
+            wait = max(wait, min(asked, 30))
         if attempt < retries - 1:
             time.sleep(wait)
     _fail(url, resp)
@@ -219,6 +256,18 @@ def _s2_headers() -> dict:
     return {"x-api-key": key} if key else {}
 
 
+def semantic_scholar_get(path: str, params: dict, retries: int = 4) -> Optional[dict]:
+    """JSON of a Semantic Scholar endpoint, or None. Every request to it goes through here."""
+    resp = _get(f"https://{S2_HOST}/{path}", params=params, headers=_s2_headers(), retries=retries, backoff=2)
+    return resp.json() if resp is not None else None
+
+
+def semantic_scholar_paper(doi: str = "", arxiv_id: str = "", fields: str = "", retries: int = 4) -> Optional[dict]:
+    """One paper with the given ``fields``, or None if it is unknown or the service refuses."""
+    ref = s2_paper_ref(doi, arxiv_id)
+    return semantic_scholar_get(f"graph/v1/paper/{ref}", {"fields": fields}, retries) if ref else None
+
+
 def _from_s2(p: dict) -> Dict:
     c = empty_candidate("semantic_scholar")
     ext = p.get("externalIds") or {}
@@ -240,11 +289,8 @@ def semantic_scholar_search(query: str, limit: int = 20, year: str = "") -> List
     params = {"query": query, "limit": limit, "fields": S2_FIELDS}
     if year:
         params["year"] = year
-    resp = _get("https://api.semanticscholar.org/graph/v1/paper/search", params=params,
-                headers=_s2_headers(), retries=4, backoff=4)
-    if resp is None:
-        return []
-    return [_from_s2(p) for p in resp.json().get("data", []) if p.get("title")]
+    data = semantic_scholar_get("graph/v1/paper/search", params) or {}
+    return [_from_s2(p) for p in data.get("data", []) if p.get("title")]
 
 
 def s2_paper_ref(doi: str = "", arxiv_id: str = "") -> str:
@@ -260,11 +306,8 @@ def semantic_scholar_recommendations(doi: str = "", arxiv_id: str = "", limit: i
     ref = s2_paper_ref(doi, arxiv_id)
     if not ref:
         return []
-    resp = _get(f"https://api.semanticscholar.org/recommendations/v1/papers/forpaper/{ref}",
-                params={"limit": limit, "fields": S2_FIELDS}, headers=_s2_headers(), retries=4, backoff=4)
-    if resp is None:
-        return []
-    out = [_from_s2(p) for p in resp.json().get("recommendedPapers", []) if p.get("title")]
+    data = semantic_scholar_get(f"recommendations/v1/papers/forpaper/{ref}", {"limit": limit, "fields": S2_FIELDS}) or {}
+    out = [_from_s2(p) for p in data.get("recommendedPapers", []) if p.get("title")]
     for c in out:
         c["source"] = "semantic_scholar_recommendations"
     return out
@@ -275,13 +318,10 @@ def semantic_scholar_links(doi: str = "", arxiv_id: str = "", direction: str = "
     ref = s2_paper_ref(doi, arxiv_id)
     if not ref or direction not in ("citations", "references"):
         return []
-    resp = _get(f"https://api.semanticscholar.org/graph/v1/paper/{ref}/{direction}",
-                params={"limit": limit, "fields": S2_FIELDS}, headers=_s2_headers(), retries=4, backoff=4)
-    if resp is None:
-        return []
+    data = semantic_scholar_get(f"graph/v1/paper/{ref}/{direction}", {"limit": limit, "fields": S2_FIELDS}) or {}
     key = "citingPaper" if direction == "citations" else "citedPaper"
     out = []
-    for item in resp.json().get("data", []):
+    for item in data.get("data") or []:
         p = item.get(key) or {}
         if p.get("title"):
             c = _from_s2(p)

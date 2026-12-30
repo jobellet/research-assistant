@@ -8,8 +8,7 @@ Strategy:
 4. If yes → add a citation edge
 5. Cache to citation_graph.json
 
-Rate limit: Semantic Scholar public API ~100 req/5min (~1/3s). We use
-batch requests to minimize round-trips.
+Requests go through discovery_module.sources, which keeps to 1 request per second.
 """
 
 import json
@@ -18,15 +17,11 @@ import time
 from pathlib import Path
 from typing import Optional
 
-import requests
 from config import CITATION_GRAPH_PATH
 
 logger = logging.getLogger(__name__)
 
 CITATION_CACHE_PATH = CITATION_GRAPH_PATH
-SS_BASE = "https://api.semanticscholar.org/v1"
-SS_GRAPH = "https://api.semanticscholar.org/graph/v1"
-REQUEST_DELAY = 0.35  # seconds between requests to respect rate limit
 
 
 def _load_citation_cache() -> Optional[dict]:
@@ -58,30 +53,9 @@ def _query_ss_paper(doi: str) -> Optional[dict]:
     ``references.externalIds`` must be requested explicitly, otherwise
     references come back without DOIs / arXiv ids and nothing can be matched.
     """
-    import os
-    arxiv = _arxiv_from_doi(doi)
-    ref = f"arXiv:{arxiv}" if arxiv else f"DOI:{doi}"
-    url = f"{SS_GRAPH}/paper/{ref}"
-    params = {"fields": "title,year,externalIds,references.externalIds,references.title"}
-    headers = {"x-api-key": os.environ["S2_API_KEY"]} if os.getenv("S2_API_KEY") else {}
-    for attempt in range(4):
-        try:
-            resp = requests.get(url, params=params, headers=headers, timeout=15)
-        except requests.exceptions.RequestException as e:
-            logger.warning(f"SS request error for {doi}: {e}")
-            return None
-        if resp.status_code == 200:
-            return resp.json()
-        if resp.status_code == 404:
-            logger.debug(f"Paper not found in SS: {ref}")
-            return None
-        if resp.status_code == 429:
-            time.sleep(3 * (attempt + 1))   # public API rate limit: back off and retry
-            continue
-        logger.warning(f"SS API returned {resp.status_code} for {ref}")
-        return None
-    logger.warning(f"SS rate limit: giving up on {ref}")
-    return None
+    from discovery_module.sources import semantic_scholar_paper
+    return semantic_scholar_paper(doi=doi, arxiv_id=_arxiv_from_doi(doi),
+                                  fields="title,year,externalIds,references.externalIds,references.title")
 
 
 def build_citation_graph(db_manager, force_rebuild: bool = False) -> dict:
@@ -140,7 +114,6 @@ def build_citation_graph(db_manager, force_rebuild: bool = False) -> dict:
         logger.debug(f"Querying SS [{i+1}/{len(doi_list)}]: {doi}")
 
         ss_data = _query_ss_paper(doi)
-        time.sleep(REQUEST_DELAY)
 
         if not ss_data:
             continue

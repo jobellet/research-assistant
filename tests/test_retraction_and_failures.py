@@ -53,7 +53,7 @@ class FakeResponse:
 
 
 @pytest.fixture
-def web(monkeypatch):
+def web(monkeypatch, tmp_path):
     """Answers by host name; no network and no waiting."""
     from discovery_module import sources as S
     answers, calls, sleeps = {}, [], []
@@ -67,6 +67,7 @@ def web(monkeypatch):
         return a
     monkeypatch.setattr(S._session, "get", get)
     monkeypatch.setattr(S.time, "sleep", sleeps.append)
+    monkeypatch.setattr(S, "S2_CLOCK", tmp_path / "clock")
     monkeypatch.delenv("OPENALEX_API_KEY", raising=False)
     monkeypatch.delenv("S2_API_KEY", raising=False)
     return answers, calls, sleeps
@@ -87,7 +88,7 @@ def test_refusing_sources_are_reported(web):
     assert "daily limit" in r["failed"]["openalex"] and "OPENALEX_API_KEY" in r["failed"]["openalex"]
     assert "S2_API_KEY" in r["failed"]["semantic_scholar"]
     assert calls.count("api.openalex.org") == 1          # told to come back tomorrow: not retried
-    assert max(sleeps) <= 30
+    assert max(sleeps) <= 31
 
 
 def test_no_result_is_not_a_failure(web, monkeypatch):
@@ -130,3 +131,29 @@ def test_patch_years_only_fills_missing_years(tmp_path, monkeypatch):
     py.write_years(years)
     read = lambda k: json.loads((tmp_path / "lib" / k / "metadata.json").read_text())
     assert read("a") == {**metas["a"], "year": "2010"} and read("b") == metas["b"] and read("c") == metas["c"]
+
+
+def test_semantic_scholar_backs_off_exponentially(web, monkeypatch):
+    from discovery_module import sources as S
+    answers, calls, sleeps = web
+    monkeypatch.setattr(S.random, "random", lambda: 0.0)
+    monkeypatch.setattr(S, "S2_INTERVAL", 0.0)
+    answers["api.semanticscholar.org"] = FakeResponse(429, "Too Many Requests")
+    S.reset_failure()
+    assert S.semantic_scholar_paper(doi="10.5555/a", fields="title") is None
+    assert len(calls) == 4 and [s for s in sleeps if s >= 1] == [2, 4, 8] and "rate limit" in S.last_failure()
+
+
+def test_semantic_scholar_requests_are_spaced_across_threads_and_processes(tmp_path):
+    import subprocess
+    import sys
+    from pathlib import Path
+    code = ("import sys, time, threading; from pathlib import Path; from discovery_module import sources as S\n"
+            "S.S2_CLOCK = Path(sys.argv[1]); S.S2_INTERVAL = 0.3\n"
+            "def go(): S._s2_wait_turn(); print(time.time(), flush=True)\n"
+            "ts = [threading.Thread(target=go) for _ in range(3)]; [t.start() for t in ts]; [t.join() for t in ts]")
+    root = Path(__file__).resolve().parent.parent
+    procs = [subprocess.Popen([sys.executable, "-c", code, str(tmp_path / "clock")], cwd=root, stdout=subprocess.PIPE, text=True)
+             for _ in range(2)]
+    times = sorted(float(t) for p in procs for t in p.communicate(timeout=60)[0].split())
+    assert len(times) == 6 and min(b - a for a, b in zip(times, times[1:])) > 0.2

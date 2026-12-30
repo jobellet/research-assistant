@@ -44,6 +44,7 @@ from graph_module.neighbor_graph import build_neighbor_graph_bow
 from audit_module.claim_auditor import audit_claims
 from config import LIBRARY_DIR, EXTERNAL_LIBRARY_PATH, BOW_INDEX_PATH, CHROMA_DB_PATH, DATA_DIR
 from discovery_module import discover as discovery
+from discovery_module.sources import semantic_scholar_paper
 from server_module import refs_api
 import re
 import subprocess
@@ -571,12 +572,10 @@ def get_papers_of_the_day():
         sampled = random.sample(valid_metas, sample_size)
         for meta_file, meta, doi_clean in sampled:
             doi_no_url = doi_clean.replace("https://doi.org/", "").replace("http://doi.org/", "")
-            url = f"https://api.semanticscholar.org/graph/v1/paper/DOI:{doi_no_url}"
-            params = {"fields": "citations.externalIds,citations.title,citations.year"}
             try:
-                resp = requests.get(url, params=params, timeout=10)
-                if resp.status_code == 200:
-                    data = resp.json()
+                data = semantic_scholar_paper(doi=doi_no_url, retries=2,
+                                              fields="citations.externalIds,citations.title,citations.year")
+                if data:
                     fresh_citations = []
                     for cite in data.get("citations", []):
                         ext_ids = cite.get("externalIds", {})
@@ -610,7 +609,6 @@ def get_papers_of_the_day():
                         meta["cited_by"] = existing_citations + new_citations
                         with open(meta_file, 'w') as f:
                             json.dump(meta, f, indent=4)
-                time.sleep(0.35) # respect rate limits
             except Exception as e:
                 logger.debug(f"Live POTD citation fetch failed for {doi_clean}: {e}")
 

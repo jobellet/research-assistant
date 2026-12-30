@@ -1,16 +1,21 @@
 import os
 import json
 import logging
+import sys
 import time
 from pathlib import Path
-import requests
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from dotenv import load_dotenv  # noqa: E402
+
+load_dotenv(Path(__file__).resolve().parent.parent / ".env")
+
+from discovery_module.sources import semantic_scholar_paper  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
 
-# Semantic Scholar API rate limits are strict without an API key (~100 per 5 mins).
-# We add a delay between requests to avoid 429 Too Many Requests errors.
-REQUEST_DELAY = 1.0 
 
 def fetch_cited_by_for_doi(doi: str) -> list:
     """
@@ -18,37 +23,14 @@ def fetch_cited_by_for_doi(doi: str) -> list:
     """
     if not doi: return []
     doi = doi.strip().replace("https://doi.org/", "")
-    url = f"https://api.semanticscholar.org/graph/v1/paper/DOI:{doi}"
-    params = {"fields": "citations.externalIds,citations.title,citations.year"}
-    
-    try:
-        response = requests.get(url, params=params, timeout=15)
-        if response.status_code == 200:
-            data = response.json()
-            citations = []
-            for cite in data.get("citations", []):
-                external_ids = cite.get("externalIds", {})
-                cite_doi = external_ids.get("DOI")
-                title = cite.get("title")
-                year = cite.get("year")
-                
-                # Build a clean citation object
-                citation_obj = {}
-                if title: citation_obj["title"] = title
-                if year: citation_obj["year"] = year
-                if cite_doi: citation_obj["doi"] = cite_doi
-                
-                if citation_obj:
-                    citations.append(citation_obj)
-            return citations
-        elif response.status_code == 429:
-            logger.warning(f"Rate limited by Semantic Scholar. Pausing for 30s...")
-            time.sleep(30)
-        else:
-            logger.debug(f"Semantic Scholar returned {response.status_code} for DOI {doi}")
-    except Exception as e:
-        logger.debug(f"Failed to fetch incoming citations for {doi}: {e}")
-    return []
+    data = semantic_scholar_paper(doi=doi, fields="citations.externalIds,citations.title,citations.year") or {}
+    citations = []
+    for cite in data.get("citations") or []:
+        found = {"title": cite.get("title"), "year": cite.get("year"), "doi": (cite.get("externalIds") or {}).get("DOI")}
+        found = {k: v for k, v in found.items() if v}
+        if found:
+            citations.append(found)
+    return citations
 
 def update_library_citations():
     library_dir = Path("library")
@@ -74,7 +56,6 @@ def update_library_citations():
             
             # Fetch new citations
             fresh_citations = fetch_cited_by_for_doi(doi)
-            time.sleep(REQUEST_DELAY) # Rate limit safety
             
             # Find new ones
             new_citations = []

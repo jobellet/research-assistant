@@ -25,6 +25,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from dotenv import load_dotenv  # noqa: E402
+
+load_dotenv(Path(__file__).resolve().parent.parent / ".env")   # API keys
+
 from config import EXTERNAL_LIBRARY_PATH, LIBRARY_DIR, BOW_INDEX_PATH  # noqa: E402
 from discovery_module import discover as D  # noqa: E402
 from discovery_module import sources as S  # noqa: E402
